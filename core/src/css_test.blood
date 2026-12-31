@@ -4183,3 +4183,25 @@ test "th internal center td nowrap img border and tables reset webkit center" {
     assert css_test_approx(im.border_left.width, 1.5) && im.border_left.style == BorderStyle.Solid
     assert st.style_of(css_find_id(tree, "im0")).border_left.style == BorderStyle.None
 }
+
+test "font-face weight range descriptor parsing" {
+    let css = """
+        @font-face { font-family: 'R1'; font-weight: 600 700; src: url('file:///tmp/r1.ttf'); }
+        @font-face { font-family: 'R2'; font-weight: normal bold; src: url('file:///tmp/r2.ttf'); }
+        @font-face { font-family: 'R3'; font-weight: 500 500; src: url('file:///tmp/r3.ttf'); }
+        @font-face { font-family: 'R4'; font-weight: 700 600; src: url('file:///tmp/r4.ttf'); }
+        @font-face { font-family: 'R5'; font-weight: 300 400 500; src: url('file:///tmp/r5.ttf'); }
+        @font-face { font-family: 'R6'; font-weight: 600 700; font-weight: 400; src: url('file:///tmp/r6.ttf'); }
+        @font-face { font-family: 'R7'; font-weight: 600 700; font-weight: auto 800; src: url('file:///tmp/r7.ttf'); }
+    """
+    let sheet = parse_stylesheet(css)
+    assert sheet.font_faces.len() == 7
+    assert sheet.font_faces[0].weight == 600u16 && sheet.font_faces[0].weight_max == 700u16
+    assert sheet.font_faces[1].weight == 400u16 && sheet.font_faces[1].weight_max == 700u16
+    assert sheet.font_faces[2].weight == 500u16 && sheet.font_faces[2].weight_max == 0u16
+    // Invalid ranges are ignored, keeping the default (400, 0) or prior valid descriptor.
+    assert sheet.font_faces[3].weight == 400u16 && sheet.font_faces[3].weight_max == 0u16
+    assert sheet.font_faces[4].weight == 400u16 && sheet.font_faces[4].weight_max == 0u16
+    assert sheet.font_faces[5].weight == 400u16 && sheet.font_faces[5].weight_max == 0u16
+    assert sheet.font_faces[6].weight == 600u16 && sheet.font_faces[6].weight_max == 700u16
+}

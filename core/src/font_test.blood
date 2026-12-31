@@ -3189,3 +3189,31 @@ test "gh271 missing glyph falls back to standard 14 next family when WinAnsi and
     reg.set_forbid_std14(true)
     assert reg.resolve_for_codepoint(stack_arial, 400, FontStyle.Normal, 97u32) == fid
 }
+
+test "font-face weight range matching and synthetic bold" {
+    let reg = FontRegistry.new()
+    let f_reg = try {
+        reg.register_ttf_owned(FontInput {
+            family: "PlexRange", weight: 400u16, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let f_bold = try {
+        reg.register_ttf_owned(FontInput {
+            family: "PlexRange", weight: 600u16, weight_max: 700u16, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let fam: Vec<str> = ["PlexRange"]
+    assert reg.resolve(fam, 400u16, FontStyle.Normal) == f_reg
+    assert reg.resolve(fam, 600u16, FontStyle.Normal) == f_bold
+    assert reg.resolve(fam, 650u16, FontStyle.Normal) == f_bold
+    assert reg.resolve(fam, 700u16, FontStyle.Normal) == f_bold
+    assert !reg.needs_synthetic_bold(f_bold, 700u16)
+    assert reg.needs_synthetic_bold(f_reg, 700u16)
+    // FontChFaces mirrors weight_max for font-relative unit matching.
+    let ch = reg.ch_faces()
+    assert ch.faces.len() == 2
+    assert ch.faces[1].weight == 600u16 && ch.faces[1].weight_max == 700u16
+    assert font_weight_range_diff(650u16, 600u16, 700u16) == 0u32
+    assert font_weight_range_diff(800u16, 600u16, 700u16) == 1100u32
+    assert font_weight_range_diff(450u16, 600u16, 700u16) == 2150u32
+}

@@ -3882,6 +3882,55 @@ priv fn css_parse_font_weight(raw: str, inherited: u16) -> u16 {
     }
 }
 
+priv fn css_parse_font_face_weight_token(tok: str) -> Option<u16> {
+    let t = std.text.ascii_lower_str(tok.trim())
+    if t == "normal" {
+        return .Some(400u16)
+    }
+    if t == "bold" {
+        return .Some(700u16)
+    }
+    if css_parse_i32(t) is .Some(n) {
+        if n >= 1 && n <= 1000 {
+            return .Some(n.to_u16())
+        }
+    }
+    .None
+}
+
+priv fn css_clamp_font_face_weight(w: u16) -> u16 {
+    if w < 100u16 { 100u16 } else if w > 900u16 { 900u16 } else { w }
+}
+
+// Parses CSS Fonts 4 §4.4 `@font-face` `font-weight`: `auto | <absolute>{1,2}`.
+// Returns `(min_weight, max_weight)` where `max_weight == 0` denotes a single weight.
+priv fn css_parse_font_face_weight(raw: str) -> Option<(u16, u16)> {
+    let tokens = css_split_ws_tokens(raw.trim())
+    if tokens.len() == 1 {
+        let t = std.text.ascii_lower_str(tokens[0].trim())
+        if t == "auto" {
+            return .Some((400u16, 0u16))
+        }
+        if css_parse_font_face_weight_token(tokens[0]) is .Some(w) {
+            return .Some((css_clamp_font_face_weight(w), 0u16))
+        }
+        return .None
+    }
+    if tokens.len() == 2 {
+        if css_parse_font_face_weight_token(tokens[0]) is .Some(raw_lo) {
+            if css_parse_font_face_weight_token(tokens[1]) is .Some(raw_hi) {
+                if raw_hi < raw_lo {
+                    return .None
+                }
+                let lo = css_clamp_font_face_weight(raw_lo)
+                let hi = css_clamp_font_face_weight(raw_hi)
+                return if lo == hi { .Some((lo, 0u16)) } else { .Some((lo, hi)) }
+            }
+        }
+    }
+    .None
+}
+
 priv fn css_parse_font_style_with_angle(raw: str) -> Option<(FontStyle, f64)> {
     let lower = std.text.ascii_lower_str(raw.trim())
     if lower == "normal" { return .Some((FontStyle.Normal, 0.0)) }
@@ -4707,6 +4756,7 @@ priv fn css_parse_font_face(body: str) -> Option<FontFaceRule> {
     let decls = parse_inline_declarations(body)
     let family: str = ""
     let weight: u16 = 400
+    let weight_max: u16 = 0u16
     let style = FontStyle.Normal
     let stretch: f64 = 100.0
     let src_data_uri: str = ""
@@ -4715,7 +4765,10 @@ priv fn css_parse_font_face(body: str) -> Option<FontFaceRule> {
         if d.property == "font-family" {
             family = css_strip_quotes(d.value)
         } else if d.property == "font-weight" {
-            weight = css_parse_font_weight(d.value, 400)
+            if css_parse_font_face_weight(d.value) is .Some((w_lo, w_hi)) {
+                weight = w_lo
+                weight_max = w_hi
+            }
         } else if d.property == "font-style" {
             if css_parse_font_style(d.value) is .Some(fs) {
                 style = fs
@@ -4742,6 +4795,7 @@ priv fn css_parse_font_face(body: str) -> Option<FontFaceRule> {
     .Some(FontFaceRule {
         family
         weight
+        weight_max
         style
         stretch
         src_data_uri
