@@ -6028,20 +6028,38 @@ priv fn push_text_atoms_impl(
 }
 
 priv fn push_fixed_box_from_pending(mut state: LayoutState, mut fonts: FontRegistry, pa: PendingAbs, cb_is_rtl: bool) -> () {
-    let fb = position_absolute_box(
-        mut state,
-        mut fonts,
-        pa.node_id,
-        state.initial_cb,
-        pa.href,
-        [],
-        cb_is_rtl,
-        pa.has_static,
-        pa.static_x,
-        pa.static_y,
-        pa.align_bias_x,
-        pa.align_bias_y,
-    )
+    let fb = if pa.is_pseudo {
+        position_absolute_pseudo_box(
+            mut state,
+            mut fonts,
+            pa.ps_sid,
+            state.dom.nodes[pa.node_id.to_u64()].pdf_tag_id,
+            pa.ps_text,
+            state.initial_cb,
+            pa.href,
+            cb_is_rtl,
+            pa.has_static,
+            pa.static_x,
+            pa.static_y,
+            pa.align_bias_x,
+            pa.align_bias_y,
+        )
+    } else {
+        position_absolute_box(
+            mut state,
+            mut fonts,
+            pa.node_id,
+            state.initial_cb,
+            pa.href,
+            [],
+            cb_is_rtl,
+            pa.has_static,
+            pa.static_x,
+            pa.static_y,
+            pa.align_bias_x,
+            pa.align_bias_y,
+        )
+    }
     push_box(mut state.fixed_boxes, move fb)
 }
 
@@ -8437,7 +8455,11 @@ priv fn place_oof_in_inline_spans(mut state: LayoutState, mut fonts: FontRegistr
                 }
             }
             if matched_rect is .Some((pr, is_r)) {
-                let fb = position_absolute_box(mut state, mut fonts, pf.node_id, pr, pf.href, line_boxes.view_of(), is_r, pf.has_static, pf.static_x, pf.static_y, pf.align_bias_x, pf.align_bias_y)
+                let fb = if pf.is_pseudo {
+                    position_absolute_pseudo_box(mut state, mut fonts, pf.ps_sid, state.dom.nodes[pf.node_id.to_u64()].pdf_tag_id, pf.ps_text, pr, pf.href, is_r, pf.has_static, pf.static_x, pf.static_y, pf.align_bias_x, pf.align_bias_y)
+                } else {
+                    position_absolute_box(mut state, mut fonts, pf.node_id, pr, pf.href, line_boxes.view_of(), is_r, pf.has_static, pf.static_x, pf.static_y, pf.align_bias_x, pf.align_bias_y)
+                }
                 push_box(mut line_boxes, move fb)
             } else {
                 vpush_pending_abs(mut kept_fix, move pf)
@@ -11602,11 +11624,16 @@ priv fn position_absolute_pseudo_box(
 // positioned ancestor (like an absolute element) and return true.
 priv fn queue_abs_pseudo(mut state: LayoutState, ps_sid: u32, node_id: u32, href: str) -> bool {
     let ps = state.styled.pool.styles[ps_sid.to_u64()].clone()
-    if ps.position != Position.Absolute || !ps.has_content || ps.display == Display.None {
+    if (ps.position != Position.Absolute && ps.position != Position.Fixed) || !ps.has_content || ps.display == Display.None {
         return false
     }
     let txt = eval_pseudo_content_with_state(mut state, ps, ps.content.view_of(), node_id)
-    vpush_pending_abs(mut state.pending_abs, PendingAbs { node_id, href: href.clone(), is_pseudo: true, ps_sid, ps_text: move txt })
+    let pa = PendingAbs { node_id, href: href.clone(), is_pseudo: true, ps_sid, ps_text: move txt }
+    if ps.position == Position.Fixed {
+        vpush_pending_abs(mut state.pending_fixed, move pa)
+    } else {
+        vpush_pending_abs(mut state.pending_abs, move pa)
+    }
     true
 }
 

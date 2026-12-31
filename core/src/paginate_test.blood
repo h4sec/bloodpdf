@@ -5195,3 +5195,33 @@ test "gh268 outer collapsed borders stay visible when nested table inside cell s
     }
     assert p1_row2_left && p1_row2_right
 }
+
+test "paginate fixed body::before with leading break-before page produces 1 page and repeats watermark" {
+    let html1 = """
+    <!doctype html><html><head><style>
+      body::before {
+        content: ""; position: fixed; inset: 0; z-index: -1;
+        background: #cccccc;
+      }
+      .page-break { break-before: page; }
+    </style></head><body><p class="page-break"></p><h1>Title</h1></body></html>
+    """
+    let out1 = pt_run_paginate(html1, RenderOptions.default())
+    assert out1.pages.len() == 1u64
+    assert !pt_page_fills(out1.pages[0], 0xccu8, 0xccu8, 0xccu8).is_empty()
+    assert pt_page_contains_text(out1.pages[0], "Title")
+
+    let html2 = """
+    <!doctype html><html><head><style>
+      body::before {
+        content: ""; position: fixed; inset: 0; z-index: -1;
+        background: #cccccc;
+      }
+      .page-break { break-before: page; }
+    </style></head><body><h1>P1</h1><p class="page-break">P2</p></body></html>
+    """
+    let out2 = pt_run_paginate(html2, RenderOptions.default())
+    assert out2.pages.len() == 2u64
+    assert !pt_page_fills(out2.pages[0], 0xccu8, 0xccu8, 0xccu8).is_empty()
+    assert !pt_page_fills(out2.pages[1], 0xccu8, 0xccu8, 0xccu8).is_empty()
+}
