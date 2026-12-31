@@ -3772,7 +3772,7 @@ priv fn css_supports_decl(prop: str, raw_val: str) -> bool {
         return packed_str_has(";normal;tabular-nums;inherit;initial;unset;", v)
     }
     let known = css_decl_prop_id(p) >= 0 || packed_str_has(CSS_BDR_PROPS, p)
-        || packed_str_has(";inline-size;block-size;min-inline-size;max-inline-size;min-block-size;max-block-size;background-clip;-webkit-background-clip;box-decoration-break;-webkit-box-decoration-break;text-underline-offset;anchor-name;all;", p)
+        || packed_str_has(";inline-size;block-size;min-inline-size;max-inline-size;min-block-size;max-block-size;background-clip;-webkit-background-clip;box-decoration-break;-webkit-box-decoration-break;text-underline-offset;anchor-name;text-wrap;text-wrap-mode;all;", p)
     if !known { return false }
     if css_has_var_call(val) || v == "inherit" || v == "initial" || v == "unset" || v == "revert" || v == "revert-layer" {
         return true
@@ -10381,6 +10381,33 @@ priv fn css_apply_declaration(mut style: ComputedStyle, parent: ComputedStyle, r
 priv fn css_apply_decl_resolved(mut style: ComputedStyle, parent: ComputedStyle, prop: str, val: str, v_lower: str, is_rtl: bool, ctx: CssEvalCtx) -> bool {
     if prop == "all" {
         return css_apply_all_prop(mut style, parent, v_lower)
+    }
+    if prop == "text-wrap" || prop == "text-wrap-mode" {
+        let wants_wrap = if v_lower == "wrap" || v_lower == "initial"
+            || (prop == "text-wrap" && (v_lower == "auto" || v_lower == "balance" || v_lower == "pretty" || v_lower == "stable"))
+        {
+            true
+        } else if v_lower == "nowrap" {
+            false
+        } else if v_lower == "inherit" || v_lower == "unset" {
+            parent.white_space != WhiteSpace.Nowrap && parent.white_space != WhiteSpace.Pre
+        } else {
+            return false
+        }
+        style.white_space = if wants_wrap {
+            match style.white_space {
+                WhiteSpace.Nowrap => WhiteSpace.Normal
+                WhiteSpace.Pre => WhiteSpace.PreWrap
+                other => other
+            }
+        } else {
+            match style.white_space {
+                WhiteSpace.Normal => WhiteSpace.Nowrap
+                WhiteSpace.PreWrap | WhiteSpace.BreakSpaces => WhiteSpace.Pre
+                other => other
+            }
+        }
+        return true
     }
     if prop == "box-decoration-break" || prop == "-webkit-box-decoration-break" {
         match v_lower {

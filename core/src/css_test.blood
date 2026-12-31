@@ -4183,3 +4183,36 @@ test "th internal center td nowrap img border and tables reset webkit center" {
     assert css_test_approx(im.border_left.width, 1.5) && im.border_left.style == BorderStyle.Solid
     assert st.style_of(css_find_id(tree, "im0")).border_left.style == BorderStyle.None
 }
+
+test "text-wrap and text-wrap-mode override white-space" {
+    let html = """
+        <html><head><style>
+            td { white-space: nowrap; }
+            pre { white-space: pre; }
+        </style></head><body>
+            <table>
+                <tr><td><div id="w1" style="text-wrap:wrap">a</div></td></tr>
+                <tr><td id="w2" style="text-wrap:unset">b</td></tr>
+                <tr><td><div id="w3" style="text-wrap:unset">c</div></td></tr>
+            </table>
+            <div id="nw" style="text-wrap:nowrap">d</div>
+            <div id="wm" style="text-wrap-mode:nowrap"><span id="wmr" style="text-wrap-mode:wrap">e</span></div>
+            <pre id="pw" style="text-wrap:wrap">f</pre>
+            <div id="prw" style="white-space:pre-wrap;text-wrap:nowrap">g</div>
+            <div id="sup1">h</div>
+            <div id="sup2">i</div>
+        </body></html>
+    """
+    let tree = parse_html(html)
+    let st = compute_styles(tree, parse_stylesheet("td { white-space: nowrap; } pre { white-space: pre; } @supports (text-wrap: wrap) { #sup1 { text-wrap: nowrap; } } @supports (text-wrap-mode: balance) { #sup2 { text-wrap: nowrap; } }"), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    assert st.style_of(css_find_id(tree, "w1")).white_space == WhiteSpace.Normal
+    assert st.style_of(css_find_id(tree, "w2")).white_space == WhiteSpace.Normal
+    assert st.style_of(css_find_id(tree, "w3")).white_space == WhiteSpace.Nowrap
+    assert st.style_of(css_find_id(tree, "nw")).white_space == WhiteSpace.Nowrap
+    assert st.style_of(css_find_id(tree, "wm")).white_space == WhiteSpace.Nowrap
+    assert st.style_of(css_find_id(tree, "wmr")).white_space == WhiteSpace.Normal
+    assert st.style_of(css_find_id(tree, "pw")).white_space == WhiteSpace.PreWrap
+    assert st.style_of(css_find_id(tree, "prw")).white_space == WhiteSpace.Pre
+    assert st.style_of(css_find_id(tree, "sup1")).white_space == WhiteSpace.Nowrap
+    assert st.style_of(css_find_id(tree, "sup2")).white_space == WhiteSpace.Normal
+}
