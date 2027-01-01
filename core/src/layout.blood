@@ -1125,9 +1125,35 @@ priv fn cell_valign_shift(va: VerticalAlign, extra_h: f64) -> f64 {
     }
 }
 
-priv fn find_box_first_baseline(b: LayoutBox, runs: TextRunPool, styles: StylePool, depth: u32) -> Option<f64> {
+priv fn box_rel_dy(ch: LayoutBox, parent: LayoutBox, edges: EdgePool, styles: StylePool) -> f64 {
+    let csid = ch.style_id.to_u64()
+    if csid >= styles.styles.len() {
+        return 0.0
+    }
+    let cst = styles.styles[csid]
+    if cst.position != Position.Relative {
+        return 0.0
+    }
+    let cb_h = if parent.kind == BoxKind.TableCell {
+        -1.0
+    } else {
+        let psid = parent.style_id.to_u64()
+        if psid < styles.styles.len() && !styles.styles[psid].height.is_auto() {
+            let pe = edges.edges[parent.edges_id.to_u64()]
+            f64_max(0.0, parent.rect.h - pe.border.top - pe.border.bottom - pe.padding.top - pe.padding.bottom)
+        } else {
+            -1.0
+        }
+    }
+    compute_relative_offset(cst, 0.0, cb_h, false).1
+}
+
+priv fn find_box_first_baseline(b: LayoutBox, runs: TextRunPool, edges: EdgePool, styles: StylePool, depth: u32) -> Option<f64> {
     if depth >= 16u32 {
         return .None
+    }
+    if b.kind == BoxKind.TextLine && b.line_baseline > LINE_NONE {
+        return .Some(b.rect.y + b.line_baseline)
     }
     if b.run_len > 0u16 {
         let r0 = runs.get(b.run_start.to_u64())
@@ -1136,23 +1162,31 @@ priv fn find_box_first_baseline(b: LayoutBox, runs: TextRunPool, styles: StylePo
     for i in 0..b.children.len() {
         let ch = b.children[i]
         let csid = ch.style_id.to_u64()
+        let rel_dy = box_rel_dy(ch, b, edges, styles)
         if csid < styles.styles.len() {
             let cst = styles.styles[csid]
-            if cst.position == Position.Absolute || cst.position == Position.Fixed {
+            if cst.position == Position.Absolute || cst.position == Position.Fixed || cst.float != FloatKind.None {
                 continue
             }
             if style_is_scroll_container(cst) {
-                return .Some(ch.rect.y + ch.rect.h)
+                return .Some(ch.rect.y + ch.rect.h - rel_dy)
             }
         }
-        if find_box_first_baseline(ch, runs, styles, depth + 1u32) is .Some(by) {
-            return .Some(by)
+        if find_box_first_baseline(ch, runs, edges, styles, depth + 1u32) is .Some(by) {
+            return .Some(by - rel_dy)
         }
     }
     .None
 }
 
 priv fn cell_natural_content_h(b: LayoutBox, runs: TextRunPool, edges: EdgePool, styles: StylePool, fonts: FontRegistry) -> f64 {
+    let bsid = b.style_id.to_u64()
+    if bsid < styles.styles.len() {
+        let bs = styles.styles[bsid]
+        if bs.height.is_auto() && bs.min_height.is_auto() && bs.aspect_ratio <= 0.001 {
+            return b.rect.h
+        }
+    }
     let ce = edges.edges[b.edges_id.to_u64()]
     let top_in = ce.border.top + ce.padding.top
     let bot_in = ce.border.bottom + ce.padding.bottom
@@ -1167,8 +1201,9 @@ priv fn cell_natural_content_h(b: LayoutBox, runs: TextRunPool, edges: EdgePool,
                     continue
                 }
             }
+            let rel_dy = box_rel_dy(ch, b, edges, styles)
             let cm = edges.edges[ch.edges_id.to_u64()].margin
-            max_end = f64_max(max_end, ch.rect.y + ch.rect.h + f64_max(0.0, cm.bottom))
+            max_end = f64_max(max_end, (ch.rect.y - rel_dy) + ch.rect.h + cm.bottom)
         }
         return (max_end - b.rect.y) + bot_in
     }
@@ -1210,7 +1245,7 @@ priv fn apply_row_baseline_alignment(
         let cb = cells[ci]
         let nat_h = cell_natural_content_h(cb, state.runs, state.edges, state.styled.pool, fonts)
         let ce = state.edges.edges[cb.edges_id.to_u64()]
-        let bl = if find_box_first_baseline(cb, state.runs, state.styled.pool, 0u32) is .Some(by) {
+        let bl = if find_box_first_baseline(cb, state.runs, state.edges, state.styled.pool, 0u32) is .Some(by) {
             by - cb.rect.y
         } else {
             nat_h - ce.padding.bottom - ce.border.bottom
@@ -2996,7 +3031,7 @@ priv fn measure_text_intrinsic(
         collapse_whitespace_tab(raw_t, s.white_space, s.tab_size)
     }
     if collapsed.is_empty() {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
     let font_id = resolve_style_font(fonts, s)
     if preserve_tabs_len && collapsed.contains("\t") {
@@ -3007,7 +3042,12 @@ priv fn measure_text_intrinsic(
         let first_w = 0.0
         let last_w = 0.0
         let rest_min_w = 0.0
-        let single_seg = lines.len() == 1u64
+        let leading_break = if s.white_space == WhiteSpace.Pre {
+            collapsed.byte(0u64) == 10u8
+        } else {
+            collapsed.byte(0u64) == 9u8 || collapsed.byte(0u64) == 32u8 || collapsed.byte(0u64) == 10u8
+        }
+        let single_seg = lines.len() == 1u64 && !leading_break
         for i in 0..lines.len() {
             let line = lines[i]
             let lx = 0.0
@@ -3050,6 +3090,9 @@ priv fn measure_text_intrinsic(
                 }
                 line_last_seg = sw
                 line_seg_cnt += 1u64
+            } else if ln > 0u64 && line.byte(ln - 1u64) == 9u8 && s.white_space != WhiteSpace.Pre {
+                line_last_seg = 0.0
+                single_seg = false
             }
             max_line = f64_max(max_line, lx)
             if s.white_space == WhiteSpace.Pre {
@@ -3064,7 +3107,7 @@ priv fn measure_text_intrinsic(
         let min_r = if s.white_space == WhiteSpace.Pre { max_line } else { max_word }
         return IntrinsicWidths {
             min_w: min_r, max_w: max_line,
-            first_w, last_w, rest_min_w, unbroken: single_seg,
+            first_w, last_w, rest_min_w, unbroken: single_seg, leading_break,
         }
     }
     if s.white_space == WhiteSpace.Nowrap {
@@ -3099,9 +3142,9 @@ priv fn measure_text_intrinsic(
     // Normal / PreWrap / PreLine: min_w = widest word or soft-hyphen segment + "-", max_w = widest line
     let max_line = 0.0
     let max_word = 0.0
-    let first_w = 0.0
-    let last_w = 0.0
-    let rest_min_w = 0.0
+    let first_w: f64 = 0.0
+    let last_w: f64 = 0.0
+    let rest_min_w: f64 = 0.0
     let unbroken = false
     let leading_break = collapsed.byte(0u64) == 32u8 || collapsed.byte(0u64) == 10u8
     let hyph_w: f64 = -1.0
@@ -3123,6 +3166,7 @@ priv fn measure_text_intrinsic(
         let only_breaks_at_spaces = text_only_breaks_at_spaces(line)
         // Unlike break-word, anywhere adds opportunities to min-content sizing.
         if s.overflow_wrap_anywhere || s.word_break_all {
+            leading_break = true
             let i = 0u64
             while i < line.len() {
                 let (_, step) = layout_utf8_next(line, i)
@@ -3133,12 +3177,10 @@ priv fn measure_text_intrinsic(
                 } else {
                     rest_min_w = f64_max(rest_min_w, cw)
                 }
-                if last_line && i + step == line.len() {
-                    last_w = cw
-                    unbroken = first_line && i == 0u64
-                }
                 i += step
             }
+            last_w = 0.0
+            unbroken = false
             continue
         }
         let word_start: u64 = 0
@@ -3259,6 +3301,13 @@ priv fn push_intrinsic_inline_piece(
     piece: IntrinsicWidths,
 ) -> () {
     if piece.max_w == 0.0 && piece.min_w == 0.0 {
+        if !piece.unbroken || piece.leading_break {
+            if !has_inline_content && is_inline_elem && piece.leading_break {
+                inline_widths.leading_break = true
+            }
+            inline_widths.last_w = 0.0
+            inline_widths.unbroken = false
+        }
         return
     }
     if has_inline_content && pending_space_w > 0.0 {
@@ -3333,18 +3382,21 @@ priv fn measure_pseudo_intrinsic(state: LayoutState, fonts: FontRegistry, node_i
             let left_around = pad.left + border.left + margin.left
             let right_around = pad.right + border.right + margin.right
             let around = left_around + right_around
+            let first_w = f64_max(0.0, iw.first_w + left_around + (if iw.unbroken { right_around } else { 0.0 }))
+            let last_w = f64_max(0.0, iw.last_w + right_around + (if iw.unbroken { left_around } else { 0.0 }))
+            let rest_min_w = if iw.unbroken { iw.rest_min_w } else { f64_max(iw.rest_min_w, last_w) }
             return IntrinsicWidths {
                 min_w: f64_max(0.0, iw.min_w + around)
                 max_w: f64_max(0.0, iw.max_w + around)
-                first_w: f64_max(0.0, iw.first_w + left_around + (if iw.unbroken { right_around } else { 0.0 }))
-                last_w: f64_max(0.0, iw.last_w + right_around + (if iw.unbroken { left_around } else { 0.0 }))
-                rest_min_w: iw.rest_min_w
+                first_w
+                last_w
+                rest_min_w
                 unbroken: iw.unbroken
                 leading_break: iw.leading_break
             }
         }
     }
-    IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+    IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
 }
 
 // Outer intrinsic widths of a ::before / ::after that is a flex item.
@@ -3397,27 +3449,27 @@ priv fn measure_node_intrinsic_impl(
     ignore_self_width: bool,
 ) -> IntrinsicWidths {
     if depth > 48u32 {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
     let node = state.dom.nodes[node_id.to_u64()]
     if node.kind == NodeKind.Comment {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
     if node.kind == NodeKind.Text {
         return measure_text_node_intrinsic(state, fonts, node_id)
     }
     if node.kind != NodeKind.Element {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
     let tag = state.dom.node_tag(node_id)
     if is_skipped_tag(tag) {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
 
     let sid = state.styled.node_style_id(node_id)
     let s = state.styled.pool.styles[sid.to_u64()]
     if s.display == Display.None || (depth > 0u32 && (s.position == Position.Absolute || s.position == Position.Fixed)) {
-        return IntrinsicWidths { min_w: 0.0, max_w: 0.0 }
+        return IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     }
 
     let pad = resolve_padding(s, 0.0)
@@ -3880,6 +3932,9 @@ priv fn measure_node_intrinsic_impl(
                 let iw = measure_node_intrinsic(state, fonts, cid, depth + 1u32)
                 best_min = f64_max(best_min, iw.min_w)
                 best_max = f64_max(best_max, iw.max_w)
+                if is_inline_elem {
+                    inline_widths.rest_min_w = f64_max(inline_widths.rest_min_w, iw.min_w)
+                }
             }
         }
         cid = state.dom.next_sibling(cid)
@@ -3920,6 +3975,9 @@ priv fn measure_node_intrinsic_impl(
         inline_widths.max_w = best_max + h_chrome + h_margin
         inline_widths.first_w = inline_widths.first_w + left_extra + (if inline_widths.unbroken { right_extra } else { 0.0 })
         inline_widths.last_w = inline_widths.last_w + right_extra + (if inline_widths.unbroken { left_extra } else { 0.0 })
+        if !inline_widths.unbroken {
+            inline_widths.rest_min_w = f64_max(inline_widths.rest_min_w, inline_widths.last_w)
+        }
         return inline_widths
     }
     atomic_intrinsic(best_min + h_chrome + h_margin, best_max + h_chrome + h_margin)
@@ -8134,13 +8192,13 @@ priv fn truncate_box_runs_ltr(
                 if r.x + r.width <= max_x + 0.01 {
                     vpush_u32(mut new_runs, r_idx.to_u32())
                     kept_any = true
-                    last_end_x = r.x + r.width
+                    last_end_x = f64_max(last_end_x, r.x + r.width)
                 } else {
                     let budget = f64_max(0.0, max_x - r.x)
                     if truncate_run_binary_search(mut state, mut fonts, r, budget, ws, box_numeric, false) is .Some((nr, ex)) {
                         vpush_u32(mut new_runs, nr)
                         kept_any = true
-                        last_end_x = ex
+                        last_end_x = f64_max(last_end_x, ex)
                     }
                     break
                 }
@@ -11014,6 +11072,7 @@ priv fn emit_inline_text_run(
             }
         } else if eff_style_differs {
             let ms = state.styled.pool.styles[state.styled.pool.minimal_line_style_id.to_u64()].clone()
+            ms.display = Display.Inline
             ms.word_spacing = run_props.word_spacing
             ms.numeric = run_props.numeric
             state.styled.pool.intern(move ms)
@@ -13979,39 +14038,6 @@ priv struct BlockLayoutSetup {
     has_after: bool
 }
 
-// Whether <body> paints more than the background it hands over to the page. Pagination collapses its
-// margins with those of its children only if it doesn't, as it then places the children on their own.
-priv fn body_is_painted(state: LayoutState, s: ComputedStyle, border: EdgeValues) -> bool {
-    let html = state.styled.pool.styles[state.styled.node_style_id(dom_find_html(state.dom)).to_u64()]
-    (style_has_any_background(s) && style_has_any_background(html))
-        || border.top > 0.0 || border.right > 0.0 || border.bottom > 0.0 || border.left > 0.0
-        || !s.box_shadows.is_empty()
-        || (s.outline.width > 0.0 && s.outline.style != BorderStyle.None && s.outline.style != BorderStyle.Hidden)
-        || !(s.clip_path is ClipPathSpec.None)
-        || s.overflow != Overflow.Visible
-        || s.overflow_x != Overflow.Visible
-        || s.overflow_y != Overflow.Visible
-        || s.opacity < 1.0
-        || s.has_any_transform()
-        || !s.filters.is_empty()
-        || s.mix_blend_mode != BlendMode.Normal
-        || s.isolation_isolate
-        || s.clone_decoration
-}
-
-// Whether <html> adds a non-zero top offset (margin, border, or padding) onto <body>'s root margin.
-// When it does, <body> must collapse with its first child during layout so pagination does not
-// later collapse <html>'s top offset with that child's top margin.
-priv fn html_has_top_offset(state: LayoutState) -> bool {
-    let hid = dom_find_html(state.dom)
-    if !state.dom.node_tag_is(hid, "html") {
-        return false
-    }
-    let hs = state.styled.pool.styles[state.styled.node_style_id(hid).to_u64()]
-    let ref_w = state.initial_cb.w
-    resolve_margin(hs, ref_w).top + resolve_border(hs).top + resolve_padding(hs, ref_w).top != 0.0
-}
-
 priv fn compute_block_setup(
     state: LayoutState,
     fonts: FontRegistry,
@@ -14124,8 +14150,6 @@ priv fn compute_block_setup(
 
     let has_def_h = forced_outer_h.is_some() || s.height.resolve_opt(avail_h).is_some()
     let establishes_bfc = non_body_bfc || tag == "html"
-    let contains_margins = non_body_bfc || tag == "html"
-        || (tag == "body" && !body_is_painted(state, s, border) && !html_has_top_offset(state))
 
     BlockLayoutSetup {
         pad
@@ -14147,10 +14171,10 @@ priv fn compute_block_setup(
         establishes_bfc
         has_top_collapse_barrier: pad.top > 0.0
             || border.top > 0.0
-            || contains_margins
+            || establishes_bfc
         contains_end_margin: pad.bottom > 0.0
             || border.bottom > 0.0
-            || contains_margins
+            || establishes_bfc
         is_normal_ws: s.white_space == WhiteSpace.Normal
         is_hr_leaf: tag == "hr" && fc == DOM_NONE
         can_fast_leaf
@@ -27778,14 +27802,15 @@ pub fn lazy_table_prepare_streaming_batch0(
     mut lazy: LazyTableContext,
     sec_idx: u64,
     style_pool: StylePool,
+    is_final_batch: bool = false,
 ) -> Vec<BorderSide> {
     if sec_idx >= lazy.sections.len() {
         return []
     }
-    lazy.sections[sec_idx].last_batch = false
+    lazy.sections[sec_idx].last_batch = is_final_batch
     let n_rows = lazy.sections[sec_idx].rows.len()
     let num_cols = lazy.sections[sec_idx].col_w.len()
-    if n_rows >= 2u64 && lazy.sections[sec_idx].is_collapse {
+    if !is_final_batch && n_rows >= 2u64 && lazy.sections[sec_idx].is_collapse {
         let next_top = compute_row_edge_borders(
             lazy.sections[sec_idx].rows.view_of(),
             n_rows - 2u64,

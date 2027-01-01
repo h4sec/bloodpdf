@@ -325,6 +325,48 @@ class BloodPdfPythonTests(unittest.TestCase):
             self.assertIn(b"IBMPlexSans-Bold", shared_bold_pdf)
             self.assertNotIn(b"IBMPlexMono", shared_bold_pdf)
 
+    def test_primary_persistent_font_not_demoted_behind_secondary_on_per_call_override(self) -> None:
+        sans_reg = self._font_path("IBMPlexSans-Regular.ttf").read_bytes()
+        sans_bold = self._font_path("IBMPlexSans-Bold.ttf").read_bytes()
+        sans_italic = self._font_path("IBMPlexSans-Italic.ttf").read_bytes()
+
+        with bloodpdf.Engine() as eng:
+            eng.register_font("PrimarySans", sans_reg, weight=400)
+            eng.register_font("SecondarySans", sans_italic, weight=400)
+
+            pdf_400 = eng.render(
+                "<p>Hello World</p>",
+                fonts=[{"family": "PrimarySans", "weight": 400, "data": sans_bold}],
+            )
+            self.assertIn(b"IBMPlexSans-Bold", pdf_400)
+            self.assertNotIn(b"IBMPlexSans-Italic", pdf_400)
+
+            pdf_700 = eng.render(
+                "<p>Hello World</p>",
+                fonts=[{"family": "PrimarySans", "weight": 700, "data": sans_bold}],
+            )
+            self.assertNotIn(b"IBMPlexSans-Italic", pdf_700)
+
+    def test_quoted_family_name_matches_per_call_override(self) -> None:
+        sans_reg = self._font_path("IBMPlexSans-Regular.ttf").read_bytes()
+        sans_bold = self._font_path("IBMPlexSans-Bold.ttf").read_bytes()
+
+        with bloodpdf.Engine() as eng:
+            eng.register_font('"Brand"', sans_reg, weight=400)
+            pdf = eng.render(
+                '<p style="font-family: Brand">Hello World</p>',
+                fonts=[{"family": "Brand", "weight": 400, "data": sans_bold}],
+            )
+            self.assertIn(b"IBMPlexSans-Bold", pdf)
+
+        with bloodpdf.Engine() as eng:
+            eng.register_font("Brand", sans_reg, weight=400)
+            pdf = eng.render(
+                '<p style="font-family: Brand">Hello World</p>',
+                fonts=[{"family": "'Brand'", "weight": 400, "data": sans_bold}],
+            )
+            self.assertIn(b"IBMPlexSans-Bold", pdf)
+
     def test_exact_sha256_bit_identical_with_native_cli(self) -> None:
         html = """<!doctype html>
         <html>

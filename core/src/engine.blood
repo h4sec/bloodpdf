@@ -586,6 +586,7 @@ priv fn sr_process_batch(
             counter_styles: css.counter_styles.clone()
             ch_faces: css.ch_faces.clone()
             rem_pt: css.rem_pt
+            container_rlh_pt: css.rlh_pt
         }
         let has_ptc = styled_has_page_target_counters(styled)
         if r.options.tagged {
@@ -646,7 +647,7 @@ priv fn sr_process_batch(
         )
         if move layout_out.lazy_ctx is .Some(lazy) {
             if is_table_rows {
-                r.prev_row_bot = lazy_table_prepare_streaming_batch0(mut lazy, 0u64, layout_out.style_pool)
+                r.prev_row_bot = lazy_table_prepare_streaming_batch0(mut lazy, 0u64, layout_out.style_pool, more_rows == 0u32)
             }
             let imgs = move layout_out.images
             let sess_opt = if is_table_rows {
@@ -759,7 +760,7 @@ priv fn sr_process_batch(
                     container_id,
                     move prev_b,
                     move empty_next,
-                    false,
+                    more_rows == 0u32,
                 )
                 sess.collect_anchor_texts(batch_node_start)
                 swap_streamed_images(mut sess, mut ext_images)

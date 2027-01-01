@@ -9153,3 +9153,211 @@ test "repeated colspan=1000 cells cap cumulative table columns at MAX_TABLE_COLS
     let out = render_html_to_pdf(html, RenderOptions.default())
     assert out.pdf_bytes.len() > 0
 }
+
+priv fn lt_reg182_run_paged_layout(html: str, cw: f64, ch: f64) -> LayoutOutput {
+    let dom = parse_html(html)
+    let sheets: Vec<Stylesheet> = []
+    let next_order: u32 = 1000u32
+    for i in 0..dom.styles.len() {
+        let (sh, ord) = parse_stylesheet_with_order_vp(dom.styles[i], next_order, cw, ch)
+        sheets.push(move sh)
+        next_order = ord
+    }
+    let _ = next_order
+    let sheet = merge_stylesheets(sheets)
+    let styled = compute_styles(dom, sheet, cw, ch)
+    let fonts = FontRegistry.new()
+    let opts = RenderOptions.default()
+    opts.page_width = cw
+    opts.page_height = ch
+    opts.margin_top = 0.0
+    opts.margin_right = 0.0
+    opts.margin_bottom = 0.0
+    opts.margin_left = 0.0
+    layout_document_with_pages(move dom, move styled, mut fonts, cw, ch, cw, ch, sheet, opts)
+}
+
+priv fn lt_reg182_painted_text_y(page: PageDisplayList, needle: str) -> f64 {
+    for cmd in page.commands {
+        match cmd {
+            DrawCommand.DrawText { run } => {
+                if run.text.contains(needle) {
+                    return run.y
+                }
+            }
+            _ => {}
+        }
+    }
+    assert false
+    -1.0
+}
+
+test "test_reg182_baseline_td_position_relative_does_not_inflate_row" {
+    let html = """
+    <html><head><style>
+      @page { size: 400pt 200pt; margin: 0; }
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 12pt; }
+      table { border-collapse: collapse; }
+      td { padding: 0; vertical-align: baseline; }
+    </style></head><body>
+      <table>
+        <tr id="r1"><td><div style="position: relative; top: 100pt">RelBlock</div></td><td>Plain</td></tr>
+        <tr id="r2"><td><span style="position: relative; top: 100pt">RelInline</span></td><td>Plain</td></tr>
+      </table>
+    </body></html>
+    """
+    let res = render_html_to_pdf(html, RenderOptions.default())
+    assert res.page_count == 1u32
+    let lo = lt_reg182_run_paged_layout(html, 400.0, 200.0)
+    assert lt_must_id(lo, "r1").rect.h < 30.0
+    assert lt_must_id(lo, "r2").rect.h < 30.0
+}
+
+test "test_reg182_baseline_td_negative_margin_bottom_not_inflated" {
+    let html = """
+    <html><head><style>
+      @page { size: 400pt 100pt; margin: 0; }
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 12pt; }
+      table { border-collapse: collapse; }
+      td { padding: 0; vertical-align: baseline; }
+    </style></head><body>
+      <table>
+        <tr id="r1"><td><div style="height: 80pt; margin-bottom: -60pt">A</div></td></tr>
+        <tr id="r2"><td><div style="height: 80pt; margin-bottom: -60pt">A</div></td></tr>
+      </table>
+    </body></html>
+    """
+    let res = render_html_to_pdf(html, RenderOptions.default())
+    assert res.page_count == 1u32
+    let lo = lt_reg182_run_paged_layout(html, 400.0, 100.0)
+    assert lt_must_id(lo, "r1").rect.h <= 21.0
+    assert lt_must_id(lo, "r2").rect.h <= 21.0
+}
+
+test "test_reg182_baseline_td_float_does_not_hijack_row_height" {
+    let html = """
+    <html><head><style>
+      @page { size: 400pt 120pt; margin: 0; }
+      body { margin: 0; font-family: Helvetica, sans-serif; font-size: 12pt; line-height: 15pt; }
+      table { border-collapse: collapse; }
+      td { padding: 0; vertical-align: baseline; }
+    </style></head><body>
+      <table>
+        <tr id="r"><td style="width: 120pt"><div style="float: left; padding-top: 80pt">F</div><span>small</span></td><td>L1<br>L2<br>L3<br>L4</td></tr>
+      </table>
+    </body></html>
+    """
+    let res = render_html_to_pdf(html, RenderOptions.default())
+    assert res.page_count == 1u32
+    let lo = lt_reg182_run_paged_layout(html, 400.0, 120.0)
+    assert lt_must_id(lo, "r").rect.h < 105.0
+}
+
+test "test_reg182_word_break_all_adjacent_spans_min_content" {
+    let html = """
+    <html><head><style>body { margin: 0; }</style></head><body>
+      <div id="a" style="width: min-content; word-break: break-all; font: 20pt Helvetica"><span>W</span><span>W</span><span>W</span><span>W</span></div>
+      <div id="ref" style="width: min-content; font: 20pt Helvetica">W</div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    assert lt_approx(lt_must_id(lo, "a").rect.w, lt_must_id(lo, "ref").rect.w, 0.5)
+}
+
+test "test_reg182_span_right_padding_and_inner_block_min_content" {
+    let html = """
+    <html><head><style>body { margin: 0; }</style></head><body>
+      <div id="a" style="width: min-content; font: 12pt Helvetica">a<span style="padding-right: 100pt">b c</span></div>
+      <div id="b" style="width: min-content; font: 12pt Helvetica">a<span><div style="width: 100pt">x</div></span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    assert lt_must_id(lo, "a").rect.w > 100.0
+    assert lt_approx(lt_must_id(lo, "b").rect.w, 100.0, 0.5)
+}
+
+test "test_reg182_zero_width_breaking_spans_and_pre_wrap_tab_min_content" {
+    let html = """
+    <html><head><style>body { margin: 0; }</style></head><body>
+      <div id="a" style="width: min-content; font: 20pt Helvetica">hello<span> </span>world</div>
+      <div id="b" style="width: min-content; font: 20pt Helvetica">hello<span><br></span>world</div>
+      <div id="ref" style="width: min-content; font: 20pt Helvetica">hello world</div>
+      <div id="h" style="width: min-content; font: 20pt Helvetica">hello</div>
+      <div id="w" style="width: min-content; font: 20pt Helvetica">world</div>
+      <div id="t" style="width: min-content; white-space: pre-wrap; tab-size: 40pt; font: 20pt Helvetica">hello<span>&#9;world</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let ref_w = lt_must_id(lo, "ref").rect.w
+    let hw_sum = lt_must_id(lo, "h").rect.w + lt_must_id(lo, "w").rect.w
+    assert lt_approx(lt_must_id(lo, "a").rect.w, ref_w, 0.5)
+    assert lt_approx(lt_must_id(lo, "b").rect.w, ref_w, 0.5)
+    assert lt_must_id(lo, "t").rect.w < hw_sum - 5.0
+}
+
+test "test_reg182_unpainted_body_margin_collapse_empty_child_abs_and_rel_height" {
+    // Case (a): empty leading sibling must not block <body> top margin collapse with next child.
+    let ref_a = lt_paint_single_page(
+        "<html><head><style>body { margin: 0; font: 12pt Helvetica; }</style></head><body><div style=\"margin-top: 40pt\">Hello</div></body></html>",
+        400.0,
+        400.0,
+    )
+    let page_a = lt_paint_single_page(
+        "<html><head><style>body { margin: 20pt; font: 12pt Helvetica; }</style></head><body><div></div><div id=\"h\" style=\"margin-top: 40pt\">Hello</div></body></html>",
+        400.0,
+        400.0,
+    )
+    let ref_hello_y = lt_reg182_painted_text_y(ref_a, "Hello")
+    let hello_y = lt_reg182_painted_text_y(page_a, "Hello")
+    assert lt_approx(hello_y, ref_hello_y, 1.0)
+
+    // Case (b): abspos child static position must align with flow text after <body> margin collapse.
+    let page_b = lt_paint_single_page(
+        "<html><head><style>body { margin: 20pt; font: 12pt Helvetica; }</style></head><body><div style=\"margin-top: 30pt\"><div style=\"position: absolute\">Abs</div>Flow</div></body></html>",
+        400.0,
+        400.0,
+    )
+    let abs_y = lt_reg182_painted_text_y(page_b, "Abs")
+    let flow_y = lt_reg182_painted_text_y(page_b, "Flow")
+    assert lt_approx(abs_y, flow_y, 1.0)
+
+    // Case (c): position: relative unpainted <body> collapses child top/bottom margins outside its height.
+    let lo_c = lt_run_layout(
+        "<html><body id=\"b\" style=\"position: relative; margin: 20pt\"><div style=\"margin-top: 30pt; margin-bottom: 40pt; height: 20pt\">Flow</div><div id=\"bot\" style=\"position: absolute; bottom: 0; height: 10pt\">Bottom</div></body></html>",
+        400.0,
+        400.0,
+    )
+    assert lt_must_id(lo_c, "b").rect.h < 35.0
+    assert lt_must_id(lo_c, "bot").rect.y < 25.0
+}
+
+test "test_reg182_ellipsis_child_span_zero_word_spacing_overrides_parent" {
+    let html = """
+    <html><head><style>body { margin: 0; }</style></head><body>
+      <div id="a" style="width: 90pt; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; word-spacing: 20pt; font: 10pt Helvetica"><span style="word-spacing: 0pt">a b c d e f g h i j k l m n o p</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let txt = lt_join_text(lt_must_id(lo, "a"), lo)
+    assert txt.contains("a b c d e f")
+}
+
+test "test_reg182_ellipsis_child_span_does_not_rewind_ellipsis_over_text" {
+    let html = """
+    <html><head><style>body { margin: 0; }</style></head><body>
+      <div id="a" style="width: 90pt; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 10pt Helvetica"><span style="word-spacing: 10pt">a b</span> cdefghijklmnopqrstuvwxyz</div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let a = lt_must_id(lo, "a")
+    let runs: Vec<TextRun> = []
+    lt_collect_all_runs(a, lo, mut runs)
+    let ell_x = -1.0
+    for r in runs {
+        if r.text.contains("\u{2026}") || r.text == "..." {
+            ell_x = r.x
+            break
+        }
+    }
+    assert ell_x > 65.0
+}

@@ -14649,6 +14649,7 @@ pub fn restyle_subtree_for_containers(
             tree, index.by_tag, index.need_elem_idx, index.need_elem_cnt, index.need_prev_elem, index.need_type_idx
         )
     }
+    let had_cached_props = styled.container_props.is_some()
     let node_props = match std.mem.take(mut styled.container_props) {
         .Some(np) => move np
         .None => {
@@ -14684,6 +14685,58 @@ pub fn restyle_subtree_for_containers(
     let matched_first_letter: Vec<CssMatchedDecl> = []
     let matched_footnote_call: Vec<CssMatchedDecl> = []
     let matched_footnote_marker: Vec<CssMatchedDecl> = []
+
+    if !had_cached_props {
+        // Seed custom properties and root metrics (rem_pt / rlh_pt) from ancestors of
+        // container_node_id up to :root/html when styled.container_props was not pre-populated.
+        let anc: Vec<u32> = []
+        let cur = container_node_id
+        while cur != DOM_NONE && cur.to_u64() < tree.nodes.len() {
+            anc.push(cur)
+            cur = tree.nodes[cur.to_u64()].parent
+        }
+        let dummy_pool = styled.pool.clone()
+        let dummy_ns = styled.node_style.clone()
+        let dummy_bs: Map<u32, u32> = Map.new()
+        let dummy_as: Map<u32, u32> = Map.new()
+        let dummy_ms: Map<u32, u32> = Map.new()
+        let dummy_fls: Map<u32, u32> = Map.new()
+        let dummy_flts: Map<u32, u32> = Map.new()
+        let dummy_fcs: Map<u32, u32> = Map.new()
+        let dummy_fms: Map<u32, u32> = Map.new()
+        let empty_c: Vec<ActiveContainer> = []
+        let ai = anc.len()
+        while ai > 0 {
+            ai -= 1
+            let aid = anc[ai]
+            let an = tree.nodes[aid.to_u64()]
+            if an.kind == NodeKind.Element {
+                let sid = styled.node_style_id(aid)
+                let st = styled.pool.get(sid)
+                if !an.is_svg && an.tag_id == dom.html_tag_id {
+                    rem_pt = st.font_size
+                    rlh_pt = st.resolved_line_height()
+                }
+                // Extract any custom properties declared on ancestor (including container_node_id)
+                let pid = if an.parent != DOM_NONE { an.parent } else { aid }
+                let _ = css_compute_single_element(
+                    tree, dom, index, aid, pid, DOM_NONE, empty_c.view_of(),
+                    mut rem_pt, mut rlh_pt, vw_pt, vh_pt,
+                    mut dummy_pool, mut dummy_ns, mut dummy_bs, mut dummy_as, mut dummy_ms, mut dummy_fls, mut dummy_flts, mut dummy_fcs, mut dummy_fms,
+                    mut node_props, mut sig_cache, mut sig_entries, mut fast_elem_slots, mut fast_elem_entries,
+                    mut main_ids, mut before_ids, mut after_ids, mut marker_ids, mut first_line_ids, mut first_letter_ids, mut footnote_call_ids, mut footnote_marker_ids,
+                    mut matched_main, mut matched_before, mut matched_after, mut matched_marker, mut matched_first_line, mut matched_first_letter, mut matched_footnote_call, mut matched_footnote_marker,
+                    ch_faces,
+                )
+            }
+        }
+        sig_cache = Map.new()
+        sig_entries.truncate(0)
+        for fi in 0u64..64u64 {
+            fast_elem_slots[fi] = DOM_NONE
+        }
+        fast_elem_entries.truncate(0)
+    }
 
     // Walk descendants of container_node_id and recompute styles with active containers!
     let work: Vec<CssWalkItem> = []
@@ -14747,7 +14800,10 @@ pub fn restyle_subtree_for_containers(
     styled.pool = move pool
     styled.container_index = .Some(move index)
     styled.container_dom = .Some(move dom)
-    styled.container_props = .Some(move node_props)
+    styled.container_rlh_pt = rlh_pt
+    if had_cached_props {
+        styled.container_props = .Some(move node_props)
+    }
 }
 
 // ============================================================================

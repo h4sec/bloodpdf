@@ -246,6 +246,22 @@ def resolve_page_size(
     raise TypeError(f"Invalid page_size option: {page_size!r}")
 
 
+_ASCII_LOWER_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "abcdefghijklmnopqrstuvwxyz",
+)
+
+
+def _normalize_font_family(raw: Any) -> str:
+    """Normalize a font family name to match `font_clean_family_name()` in core."""
+    if not isinstance(raw, str):
+        return ""
+    t = raw.strip()
+    if len(t) >= 2 and ((t[0] == '"' and t[-1] == '"') or (t[0] == "'" and t[-1] == "'")):
+        t = t[1:-1].strip()
+    return t.translate(_ASCII_LOWER_TABLE)
+
+
 def _normalize_weight(weight: int | str | None) -> int:
     if weight is None:
         return 400
@@ -960,33 +976,59 @@ class Engine:
                     raise BloodPdfError("bloodpdf_create() failed for scoped render")
 
                 if per_call_fonts and fonts is not None:
-                    per_call_families = {
-                        f["family"].strip().lower()
-                        for f in fonts
-                        if isinstance(f.get("family"), str) and f["family"].strip()
-                    }
-                    # Register unrelated persistent fonts first so per-call fonts cannot
-                    # hijack generic (`sans-serif`/`serif`/`monospace`) or default fallback.
-                    for fam, ttf_bytes, w, it in self._registered_fonts:
-                        if fam.strip().lower() not in per_call_families:
-                            self._register_font_on_handle(
-                                handle, fam, ttf_bytes, weight=w, italic=bool(it)
-                            )
+                    per_call_by_family: dict[str, list[Mapping[str, Any]]] = {}
+                    per_call_face_keys: set[tuple[str, int, int]] = set()
                     for f in fonts:
-                        self._register_font_on_handle(
-                            handle,
-                            f["family"],
-                            f["data"],
-                            weight=f.get("weight", 400),
-                            italic=f.get("style", f.get("italic", False)),
-                        )
-                    # Register remaining persistent fonts after per-call fonts so per-call
-                    # overrides win on same-family ties while keeping other weights/styles.
+                        key = _normalize_font_family(f.get("family") if isinstance(f, Mapping) else None)
+                        if key:
+                            per_call_by_family.setdefault(key, []).append(f)
+                            pw = _normalize_weight(f.get("weight", 400))
+                            pit = _normalize_italic(f.get("style", f.get("italic", False)))
+                            per_call_face_keys.add((key, pw, pit))
+                    emitted_families: set[str] = set()
+                    deferred_shadowed: list[tuple[str, bytes, int, int]] = []
+                    # Walk persistent fonts in registration order so persistent family priority
+                    # (including default / generic fallback at index 0) is preserved, injecting
+                    # matching per-call faces inline right before the family's first persistent
+                    # face so per-call overrides win same-family/weight/style ties. Shadowed
+                    # persistent faces (same family, weight, and style) are deferred to the end
+                    # so active font IDs (and PDF subset tags) stay identical to a fresh CLI run
+                    # while preserving missing-glyph fallback.
                     for fam, ttf_bytes, w, it in self._registered_fonts:
-                        if fam.strip().lower() in per_call_families:
+                        key = _normalize_font_family(fam)
+                        if key and key in per_call_by_family and key not in emitted_families:
+                            for pf in per_call_by_family[key]:
+                                self._register_font_on_handle(
+                                    handle,
+                                    pf["family"],
+                                    pf["data"],
+                                    weight=pf.get("weight", 400),
+                                    italic=pf.get("style", pf.get("italic", False)),
+                                )
+                            emitted_families.add(key)
+                        if key and (key, w, it) in per_call_face_keys:
+                            deferred_shadowed.append((fam, ttf_bytes, w, it))
+                        else:
                             self._register_font_on_handle(
                                 handle, fam, ttf_bytes, weight=w, italic=bool(it)
                             )
+                    # Register remaining per-call fonts (new families not present persistently)
+                    # in their original order after persistent fonts so they cannot hijack
+                    # generic (`sans-serif`/`serif`/`monospace`) or default fallback.
+                    for f in fonts:
+                        key = _normalize_font_family(f.get("family") if isinstance(f, Mapping) else None)
+                        if not key or key not in emitted_families:
+                            self._register_font_on_handle(
+                                handle,
+                                f["family"],
+                                f["data"],
+                                weight=f.get("weight", 400),
+                                italic=f.get("style", f.get("italic", False)),
+                            )
+                    for fam, ttf_bytes, w, it in deferred_shadowed:
+                        self._register_font_on_handle(
+                            handle, fam, ttf_bytes, weight=w, italic=bool(it)
+                        )
                     for img_name, img_bytes in self._registered_images:
                         self._register_image_on_handle(handle, img_name, img_bytes)
                     for att in self._registered_attachments:

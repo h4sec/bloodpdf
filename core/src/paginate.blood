@@ -14746,11 +14746,19 @@ pub fn paginate_document(
 }
 
 // The top margin of <body> on the first page. One of half a page or more is left out, unless it
-// is that of a child it collapsed with.
+// is that of a child it collapsed with (and still fits within the page).
 priv fn root_margin_top(p: Paginator, root_box: LayoutBox) -> f64 {
     let m = p.edge_pool.edges[root_box.edges_id.to_u64()].margin
-    let own = p.style_pool.styles[root_box.style_id.to_u64()].margin_top.resolve(m.left + root_box.rect.w + m.right)
-    if m.top < p.page_content_h() * 0.5 || m.top > own + 0.01 { m.top } else { 0.0 }
+    let scale = if !p.pages.is_empty() { p.pages[0].print_scale } else { 1.0 }
+    let cb_w = if scale != 1.0 && scale > 0.0 {
+        blink_ceil_px_pt(p.pages[0].page_area_w / scale)
+    } else if p.laid_page_w > 0.0 {
+        p.laid_page_w
+    } else {
+        m.left + root_box.rect.w + m.right
+    }
+    let own = p.style_pool.styles[root_box.style_id.to_u64()].margin_top.resolve(cb_w)
+    if m.top <= p.remaining_h() && (m.top < p.page_content_h() * 0.5 || m.top > own + 0.01) { m.top } else { 0.0 }
 }
 
 priv struct BuiltPagination {
@@ -14869,7 +14877,9 @@ priv fn paginate_into_builders_impl(
             }
         }
         root_box.children = move kept_kids
-        p.cursor_y = p.cursor_y + root_mt
+        if root_mt != 0.0 && root_mt <= p.remaining_h() {
+            p.cursor_y = p.cursor_y + root_mt
+        }
         p.place_box(move root_box, root_x, fixed_boxes, mut fonts, images)
         for ab in move icb_abs {
             if p.page_limit_hit { break }

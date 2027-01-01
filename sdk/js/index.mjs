@@ -200,6 +200,25 @@ function toUint8Array(input) {
 }
 
 /**
+ * Normalize a CSS font family name to match `font_clean_family_name()` in core:
+ * trim whitespace, strip one outer pair of matching `"` or `'` quotes and trim again,
+ * then ASCII-lowercase. Returns `""` for missing/non-string values.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+function normalizeFontFamily(raw) {
+  if (typeof raw !== 'string') return '';
+  let t = raw.trim();
+  if (
+    t.length >= 2 &&
+    ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))
+  ) {
+    t = t.slice(1, -1).trim();
+  }
+  return t.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/**
  * Normalize CSS font weight to numeric 100..900.
  * @param {number | string | undefined} weight
  * @returns {number}
@@ -1614,29 +1633,55 @@ export class BloodPdfEngine {
       }
 
       if (perCallFonts) {
-        const perCallFamilies = new Set();
+        const perCallByFamily = new Map();
+        const perCallFaceKeys = new Set();
         for (const f of options.fonts) {
-          if (f && typeof f.family === 'string') {
-            const fam = f.family.trim().toLowerCase();
-            if (fam.length > 0) perCallFamilies.add(fam);
+          const key = normalizeFontFamily(f && f.family);
+          if (key.length > 0) {
+            let group = perCallByFamily.get(key);
+            if (!group) {
+              group = [];
+              perCallByFamily.set(key, group);
+            }
+            group.push(f);
+            perCallFaceKeys.add(`${key}\0${normalizeFontWeight(f.weight)}\0${resolveFontItalic(f)}`);
           }
         }
-        // Register unrelated persistent fonts first so per-call fonts cannot
-        // hijack generic (`sans-serif`/`serif`/`monospace`) or default fallback.
+        const emittedFamilies = new Set();
+        const deferredShadowed = [];
+        // Walk persistent fonts in registration order so persistent family priority
+        // (including default / generic fallback at index 0) is preserved, injecting
+        // matching per-call faces inline right before the family's first persistent
+        // face so per-call overrides win same-family/weight/style ties. Shadowed
+        // persistent faces (same family, weight, and style) are deferred to the end
+        // so active font IDs (and PDF subset tags) stay identical to a fresh CLI run
+        // while preserving missing-glyph fallback.
         for (const f of this._registeredFonts) {
-          if (!perCallFamilies.has(f.family.trim().toLowerCase())) {
+          const key = normalizeFontFamily(f.family);
+          if (key.length > 0 && perCallByFamily.has(key) && !emittedFamilies.has(key)) {
+            for (const pf of perCallByFamily.get(key)) {
+              this._registerFontOnHandle(handle, pf, activeFontDecoder);
+            }
+            emittedFamilies.add(key);
+          }
+          const faceKey = `${key}\0${normalizeFontWeight(f.weight)}\0${resolveFontItalic(f)}`;
+          if (key.length > 0 && perCallFaceKeys.has(faceKey)) {
+            deferredShadowed.push(f);
+          } else {
             this._registerFontOnHandle(handle, f);
           }
         }
+        // Register remaining per-call fonts (new families not present persistently)
+        // in their original order after persistent fonts so they cannot hijack
+        // generic (`sans-serif`/`serif`/`monospace`) or default fallback.
         for (const f of options.fonts) {
-          this._registerFontOnHandle(handle, f, activeFontDecoder);
-        }
-        // Register remaining persistent fonts after per-call fonts so per-call
-        // overrides win on same-family ties while keeping other weights/styles.
-        for (const f of this._registeredFonts) {
-          if (perCallFamilies.has(f.family.trim().toLowerCase())) {
-            this._registerFontOnHandle(handle, f);
+          const key = normalizeFontFamily(f && f.family);
+          if (key.length === 0 || !emittedFamilies.has(key)) {
+            this._registerFontOnHandle(handle, f, activeFontDecoder);
           }
+        }
+        for (const f of deferredShadowed) {
+          this._registerFontOnHandle(handle, f);
         }
         for (const img of this._registeredImages) {
           this._registerImageOnHandle(handle, img.name, img.data);

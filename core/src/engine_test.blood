@@ -5036,3 +5036,85 @@ test "test_reg190_measure_streamed_table_rescaled_on_page2" {
     assert got_n.measurements[1].page == 2u32
     assert got_n.measurements[1].rect.w == 260.0
 }
+
+test "test_reg182_streaming_container_query_preserves_ancestor_vars_and_rlh" {
+    let style = """
+    @page { size: 360pt 360pt; margin: 0; }
+    :root { --accent: #ff0000; }
+    html { font-size: 20px; line-height: 2; }
+    body { margin: 0; font-family: Helvetica; }
+    .card { container-type: inline-size; --local: #00ff00; width: 300pt; padding-top: 1pt; }
+    @container (min-width: 200pt) {
+      .badge { color: var(--accent); background-color: var(--local); margin-top: 1rlh; display: block; }
+    }
+    """
+    let b = std.bytes.Bytes.new()
+    b.push_str("<!doctype html><html><head><style>")
+    b.push_str(style)
+    b.push_str("</style></head><body><div class=\"card\"><span class=\"badge\">BADGE</span></div><table><tbody>")
+    for _ in 0u64..150u64 {
+        b.push_str("<tr><td>row</td></tr>")
+    }
+    b.push_str("</tbody></table></body></html>")
+    let raw = std.bytes.Bytes.into_vec(move b)
+
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let (pdf, pc, _, init_len) = eng_reg180_stream_pdf(raw.view_of(), move opts)
+    assert init_len > 0u64
+    assert pc >= 2u32
+    let v = pdf.view_of()
+    // Inherited :root --accent (#ff0000) and container --local (#00ff00) must survive container-query restyling.
+    assert engine_test_bytes_contains_ascii(v, "1 0 0 rg")
+    assert engine_test_bytes_contains_ascii(v, "0 1 0 rg")
+
+    // 1rlh = 30pt (20px * 2) instead of fallback 15.6pt: BADGE y-position must match non-streaming layout.
+    let ref_opts = RenderOptions.default()
+    ref_opts.compress = false
+    let ref_html = "<!doctype html><html><head><style>$style</style></head><body><div class=\"card\"><span class=\"badge\">BADGE</span></div></body></html>"
+    let ref_res = render_html_to_pdf(ref_html, ref_opts)
+    let pos = engine_test_text_pos(v, "BADGE")
+    let ref_pos = engine_test_text_pos(ref_res.pdf_bytes.view_of(), "BADGE")
+    assert pos.len() == 1u64
+    assert ref_pos.len() == 1u64
+    let dy = pos[0].1 - ref_pos[0].1
+    assert dy > -0.5 && dy < 0.5
+    assert pos[0].1 < 318.0
+}
+
+test "test_reg182_streaming_exact_128_rows_break_after_avoid_no_extra_page" {
+    let head = "<!doctype html><html><head><style>@page { size: 400pt 200pt; margin: 0; } body { margin: 0; } table { border-collapse: collapse; width: 100%; } tr { height: 25pt; } td { padding: 0; line-height: 25pt; font-size: 12pt; } tr.keep { break-after: avoid; }</style></head><body><table><tbody>"
+    let cases: Vec<(u64, u32)> = [(128u64, 16u32), (256u64, 32u32)]
+    for c in cases {
+        let total = c.0
+        let expected_pages = c.1
+        let sb = std.bytes.Bytes.new()
+        sb.push_str(head)
+        for i in 1u64..total {
+            sb.push_str("<tr><td>Row ")
+            sb.push_u64(i)
+            sb.push_str("</td></tr>")
+        }
+        sb.push_str("<tr class=\"keep\"><td>Row ")
+        sb.push_u64(total)
+        sb.push_str("</td></tr></tbody></table></body></html>")
+        let html = sb.to_str()?
+        let res = render_html_to_pdf(html, RenderOptions.default())
+        assert res.page_count == expected_pages
+    }
+}
+
+test "test_reg182_painted_body_large_top_margin_not_clipped_off_page" {
+    let cases: Vec<str> = [
+        "<!DOCTYPE html><html><head><style>@page{size:400px 400px;margin:0}html{background:#eee}body{margin:0;background:#fff}</style></head><body><div style=\"margin-top:500px;height:30px\">VISIBLE</div><div style=\"height:30px\">SECOND</div></body></html>",
+        "<!DOCTYPE html><html><head><style>@page{size:400px 400px;margin:0}html{padding-top:500px}body{margin:0;border-left:2px solid #000}</style></head><body><div style=\"height:30px\">VISIBLE</div></body></html>",
+        "<!DOCTYPE html><html><head><style>@page{size:400px 400px;margin:0}body{width:200px;margin:0;margin-top:120%;border-left:2px solid #000}</style></head><body><div style=\"height:30px\">VISIBLE</div></body></html>",
+    ]
+    for html in cases {
+        let opts = RenderOptions.default()
+        opts.compress = false
+        let res = render_html_to_pdf(html, opts)
+        let pos = engine_test_text_pos(res.pdf_bytes.view_of(), "VISIBLE")
+        assert pos.len() == 1u64 && pos[0].1 > 0.0 && pos[0].1 < 300.0
+    }
+}

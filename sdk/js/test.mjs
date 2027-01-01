@@ -875,6 +875,84 @@ async function main() {
     }
   });
 
+  await test('Engine lifecycle: primary persistent font is not demoted behind secondary persistent font on per-call override', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'PrimarySans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'SecondarySans', weight: 400, style: 'normal', data: plexSansItalic });
+
+      const fontsInHtml = (html, fonts) => {
+        const pdf = latin1.decode(engine.render(html, { fonts, compress: false }));
+        return [...new Set(pdf.match(/IBMPlex(?:Sans(?:-Bold|-Italic)?|Mono)/g) || [])];
+      };
+
+      const fonts400 = fontsInHtml('<p>Hello World</p>', [
+        { family: 'PrimarySans', weight: 400, data: plexSansBold },
+      ]);
+      assert.ok(
+        fonts400.includes('IBMPlexSans-Bold'),
+        `expected IBMPlexSans-Bold for weight 400 override, got ${fonts400}`
+      );
+      assert.ok(
+        !fonts400.includes('IBMPlexSans-Italic'),
+        `SecondarySans (IBMPlexSans-Italic) must not jump ahead of PrimarySans, got ${fonts400}`
+      );
+
+      const fonts700 = fontsInHtml('<p>Hello World</p>', [
+        { family: 'PrimarySans', weight: 700, data: plexSansBold },
+      ]);
+      assert.ok(
+        !fonts700.includes('IBMPlexSans-Italic'),
+        `SecondarySans (IBMPlexSans-Italic) must not jump ahead of PrimarySans on weight 700 override, got ${fonts700}`
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  await test('Engine lifecycle: quoted vs unquoted family names match on per-call options.fonts override', async () => {
+    const fontsInHtml = (engine, html, fonts) => {
+      const pdf = latin1.decode(engine.render(html, { fonts, compress: false }));
+      return [...new Set(pdf.match(/IBMPlex(?:Sans(?:-Bold|-Italic)?|Mono)/g) || [])];
+    };
+
+    const e1 = await createEngine(rawWasmBytes);
+    try {
+      e1.registerFont({ family: '"Brand"', weight: 400, data: plexSansRegular });
+      const fonts = fontsInHtml(e1, '<p style="font-family: Brand">Hello World</p>', [
+        { family: 'Brand', weight: 400, data: plexSansBold },
+      ]);
+      assert.ok(
+        fonts.includes('IBMPlexSans-Bold'),
+        `expected IBMPlexSans-Bold for unquoted per-call override of quoted persistent family, got ${fonts}`
+      );
+      assert.ok(
+        !fonts.includes('IBMPlexSans'),
+        `regular IBMPlexSans must not override per-call IBMPlexSans-Bold, got ${fonts}`
+      );
+    } finally {
+      e1.dispose();
+    }
+
+    const e2 = await createEngine(rawWasmBytes);
+    try {
+      e2.registerFont({ family: 'Brand', weight: 400, data: plexSansRegular });
+      const fonts = fontsInHtml(e2, '<p style="font-family: Brand">Hello World</p>', [
+        { family: "'Brand'", weight: 400, data: plexSansBold },
+      ]);
+      assert.ok(
+        fonts.includes('IBMPlexSans-Bold'),
+        `expected IBMPlexSans-Bold for quoted per-call override of unquoted persistent family, got ${fonts}`
+      );
+      assert.ok(
+        !fonts.includes('IBMPlexSans'),
+        `regular IBMPlexSans must not override per-call IBMPlexSans-Bold, got ${fonts}`
+      );
+    } finally {
+      e2.dispose();
+    }
+  });
+
   await test('Engine lifecycle: dispose() is idempotent and blocks all subsequent operations', async () => {
     const engine = await createEngine(rawWasmBytes);
     engine.dispose();
