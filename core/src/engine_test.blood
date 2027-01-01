@@ -3962,18 +3962,28 @@ test "what follows a streamed table is placed as after a short one if the pages 
         assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 260.25 ") == wide
         assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 220.5 ") == 2u32 - wide
     }
-    // It fits on the narrowest page that it may be on, whichever that is.
+    // What ends on the last page of the table is laid out for that page.
+    for (css, width) in [
+        ("div{display:flex}", "260.25"), ("div{display:grid}", "260.25"), ("div{width:min(100%,250pt)}", "249.75"), ("div{width:max-content;min-width:95%}", "247.5"),
+    ] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}div{background:#eee}$css</style></head><body><table>${engine_test_rows(130u64)}</table><div><p>A</p></div></body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
+    }
+    // It is never wider than with a short table that ends at the same place.
     for css in [
         "@page:left{size:180pt 240pt}",
         "@page:right{size:180pt 240pt}",
         "@page{size:180pt 240pt}@page wide{size:400pt 240pt}section{page:wide}p{break-before:page}",
     ] {
-        for rows in [130u64, 150u64, 159u64] {
-            let (places, _) = engine_test_places(
+        for rows in [90u64, 110u64, 118u64, 119u64] {
+            let found = [rows, rows + 40u64].map(|n| engine_test_places(
                 "${css}main{text-align:right}",
-                "<section>A</section><main><table>${engine_test_rows(rows)}</table><p>PARA</p><p>TAIL</p></main>", ["PARA", "TAIL"],
-            )
-            for p in places { assert p.len() == 1u64 && p[0].0 > 100.0 && p[0].0 < 160.0 }
+                "<section>A</section><main><table>${engine_test_rows(n)}</table><p>PARA</p><p>TAIL</p></main>", ["PARA", "TAIL"],
+            ).0)
+            for k in 0..2u64 {
+                assert found[1][k].len() == 1u64 && found[1][k][0].0 > 100.0
+                assert found[1][k][0].0 < found[0][k][0].0 + 0.01
+            }
         }
     }
 }

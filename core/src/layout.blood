@@ -27230,6 +27230,12 @@ pub fn lazy_late_mark(lazy: LazyTableContext) -> LateMark {
     }
 }
 
+// Whether anything was laid out since the mark that is placed on its own
+pub fn lazy_has_late(lazy: LazyTableContext, mark: LateMark) -> bool {
+    let now = lazy_late_mark(lazy)
+    now.fixed != mark.fixed || now.abs != mark.abs || now.footnotes != mark.footnotes || now.running_elements != mark.running_elements
+}
+
 pub fn lazy_drop_late(mut lazy: LazyTableContext, mark: LateMark) -> () {
     lazy.late_fixed.truncate(mark.fixed)
     lazy.late_icb_abs.truncate(mark.abs)
