@@ -27925,10 +27925,9 @@ priv fn collect_streaming_tbody_rows(
                 let csid = if c_u < node_style.len() { node_style[c_u].to_u64() } else { 0u64 }
                 let c_disp = if csid < style_pool.styles.len() { style_pool.styles[csid].display } else { Display.Block }
                 let c_va = if csid < style_pool.styles.len() { style_pool.styles[csid].vertical_align } else { VerticalAlign.Middle }
-                // Cells out of the flow take no column. Later row groups leave them out, as short tables do.
+                // Later row groups leave out cells that are out of the flow, as short tables do.
                 let pos = if csid < style_pool.styles.len() { style_pool.styles[csid].position } else { Position.Static }
-                let out_of_flow = pos == Position.Absolute || pos == Position.Fixed
-                if out_of_flow && is_later {
+                if is_later && (pos == Position.Absolute || pos == Position.Fixed) {
                     ck = dom.next_sibling(ck)
                     continue
                 }
@@ -27962,7 +27961,7 @@ priv fn collect_streaming_tbody_rows(
                             rspan = if v == 0u64 { n_tr - ri } else { std.num.min(v, 65534u64) }
                         }
                     }
-                    if rspan > 1u64 && !out_of_flow {
+                    if rspan > 1u64 {
                         let end_c = col + cspan
                         if occ_rem.len() < end_c {
                             occ_rem.reserve(end_c - occ_rem.len())
@@ -27982,7 +27981,7 @@ priv fn collect_streaming_tbody_rows(
                         vertical_align: c_va
                         is_anon: false
                     })
-                    if !out_of_flow { col = col + cspan }
+                    col = col + cspan
                 } else if c_disp != Display.None {
                     vpush_u32(mut anon_pool, ck)
                 }

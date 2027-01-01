@@ -3958,7 +3958,8 @@ priv fn Paginator.room_w(p: Paginator, page_w: f64) -> f64 {
         let (w, r) = p.rooms[i]
         if i == 0u64 || std.f64.abs(w - page_w) < off {
             off = std.f64.abs(w - page_w)
-            room = r
+            // A page of another width, such as one with a name, differs as much inside the boxes.
+            room = r + page_w - w
         }
     }
     room

@@ -3996,7 +3996,6 @@ test "the row groups after a streamed one go on as after a short one" {
         ("", "<tbody><tr><td style='position:absolute'>x</td><td>LOOSE</td><td>BOLD</td></tr><tr><td style='position:fixed' rowspan='3'>x</td><td>LOOSE</td><td>BOLD</td></tr></tbody>"),
         // A cell doesn't reach into the next row group.
         ("", "<tbody><tr><td rowspan='4'>x</td><td>y</td></tr></tbody><tbody>$two$two</tbody>"),
-        ("", "<tr><td style='position:absolute' rowspan='2'>x</td><td>LOOSE</td><td>BOLD</td></tr>$two"),
     ] {
         // The columns of a long table are as wide as its first rows need.
         let css = "td{width:50pt}$css"
@@ -4005,6 +4004,14 @@ test "the row groups after a streamed one go on as after a short one" {
         let (found, _) = engine_test_places(css, "<table>${engine_test_rows(130u64, row)}$end</table><p>PARA</p>", words)
         assert found == expected && found[0].len() == 2u64 && found[1].len() == 2u64 && found[2].len() == 1u64
     }
+    // In the streamed row group itself, a cell out of the flow is printed and takes a column.
+    let (own, _) = engine_test_places(
+        "td{width:50pt}", "<table>${engine_test_rows(130u64, row)}<tr><td style='position:absolute'>PARA</td><td>LOOSE</td><td>BOLD</td></tr></table>",
+        ["PARA", "LOOSE", "BOLD"],
+    )
+    assert own[0].len() == 1u64 && own[1].len() == 1u64 && own[2].len() == 1u64
+    let (x, y) = own[0][0]
+    assert std.f64.abs(own[1][0].0 - x - 50.0) < 0.1 && own[1][0].1 == y && std.f64.abs(own[2][0].0 - x) < 0.1 && own[2][0].1 == y
 }
 
 // The areas, gradients and shapes that are painted on the pages with the text LOOSE
@@ -4123,6 +4130,11 @@ test "what follows a streamed table is placed as after a short one if the pages 
                 assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
             }
         }
+    }
+    // The same on a page with a name and a width of its own
+    for (end, width) in [("<p style='height:20pt'></p>", "120"), ("<p>A</p>", "120"), ("<div style='padding:0 15pt'><p>A</p></div>", "90")] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page slim{size:180pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}main{padding:0 10.5pt 0 9.5pt}table{border-spacing:0}td,p{margin:0;padding:0}p{page:slim;background:#eee}</style></head><body><main><table>${engine_test_rows(130u64)}</table>$end</main></body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
     }
     // A box and the boxes in it are as wide as each page that they go on, but never wider.
     for (css, wide) in [("", 1u32), ("div{width:100%}", 0u32), ("div{display:flex;flex-direction:column}", 1u32)] {
