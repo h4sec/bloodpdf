@@ -4109,13 +4109,23 @@ test "what follows a streamed table is placed as after a short one if the pages 
         ("@page:first{margin:40pt}table{break-after:page}", 110u64, "", "<p>PARA</p>"),
         ("@page:first{margin:40pt}main{break-after:page}", 110u64, "<main>", "</main><p>PARA</p>"),
         ("@page slim{size:180pt 240pt}p{page:slim}", 110u64, "", "<div><p>PARA</p></div>"),
-        ("@page:left{margin-right:60pt}p{width:50pt;margin:0 auto}", 110u64, "", "<p>PARA</p><p style='break-before:page'>TAIL</p>"),
-        ("@page slim{size:180pt 240pt}div{page:slim;width:100pt;margin:0 auto}p{width:50pt;margin-left:auto}", 110u64, "", "<div><p>PARA</p></div>"),
     ] {
         let (expected, n) = engine_test_places(css, "$start<table>${engine_test_rows(rows)}</table>$end", words)
         let (found, m) = engine_test_places(css, "$start<table>${engine_test_rows(rows + 40u64)}</table>$end", words)
         assert m == n + 2u32 && expected[1].len() == 1u64
         assert found == expected
+    }
+    // A box at the right that goes on on a narrower page isn't moved past its edge.
+    let many = ""
+    for _ in 0..20 { many.push("<p>PARA</p>") }
+    for (end, paras) in [("<p>PARA</p><p style='break-before:page'>TAIL</p>", 1u64), ("$many<p>TAIL</p>", 20u64)] {
+        let (found, pages) = engine_test_places(
+            "@page:left{size:180pt 240pt}section{margin-left:auto;max-width:90pt;text-align:right}",
+            "<table>${engine_test_rows(130u64)}</table><section>$end</section>", words,
+        )
+        // The last page is a left one.
+        assert pages == 8u32 && found[1].len() == paras && found[2].len() == 1u64
+        for (x, _) in found[2] { assert x > 70.0 && x < 160.0 }
     }
     // A box at the end of a wrapper is as wide as the wrapper is on that page.
     let opts = RenderOptions.default()
@@ -4151,6 +4161,12 @@ test "what follows a streamed table is placed as after a short one if the pages 
         assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 260.25 ") == wide
         assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 220.5 ") == 2u32 - wide
     }
+    // A negative margin doesn't make a box fit on a page.
+    let lines = ""
+    for _ in 0..25 { lines.push("A<br>") }
+    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}p{width:100%;margin-bottom:-200pt;background:#eee}</style></head><body><table>${engine_test_rows(130u64)}</table><p>$lines</p></body></html>", opts)
+    assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 260.25 ") == 0u32
+    assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 220.5 ") == 2u32
     // What ends on the last page of the table is laid out for that page.
     for (css, width) in [
         ("div{display:flex}", "260.25"), ("div{display:grid}", "260.25"), ("div{width:min(100%,250pt)}", "249.75"), ("div{width:max-content;min-width:95%}", "247.5"),
