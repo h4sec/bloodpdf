@@ -557,8 +557,8 @@ priv struct Paginator {
     lazy_ctx: Option<LazyTableContext>
     relayout_ctx: Option<RelayoutContext> = .None
     laid_page_w: f64 = 0.0
-    // How much of a difference in page width the boxes around the content that is placed take on
-    width_share: f64 = 1.0
+    // `room_w` for the page widths where it isn't the width of the page
+    rooms: Vec<(f64, f64)> = []
     sw: Option<StreamingPdfWriter>
     overlay_specs: Vec<ResolvedPageStyle>
     overlay_spec_keys: Vec<(str, bool, bool, bool)>
@@ -1604,7 +1604,7 @@ priv fn emit_one_chrome_slice(
     let dx = p.pages[pg_u].content_x + x_offset
     let pg_top_y = p.pages[pg_u].content_y
     let dw = if auto_width && laid_pw > 0.5 && std.f64.abs(p.pages[pg_u].content_w - laid_pw) > 0.5 {
-        (p.pages[pg_u].content_w - laid_pw) * p.width_share
+        p.room_w(p.pages[pg_u].content_w) - p.room_w(laid_pw)
     } else { 0.0 }
     let s_w = f64_max(0.0, box_shell.rect.w + dw)
     let s_cw = f64_max(0.0, box_cr.w + (s_w - box_shell.rect.w))
@@ -3919,20 +3919,32 @@ priv fn Paginator.wrapper_widths(p: Paginator, wrappers: [OpenWrapperFrame], pag
     widths
 }
 
-// The least and the greatest width for content of this page and the next left and right ones, with its name or
-// without one
-priv fn Paginator.page_w_range(p: Paginator) -> (f64, f64) {
+// The widths for content of this page and the next left and right ones, with its name or without one
+priv fn Paginator.next_page_widths(p: Paginator) -> Vec<f64> {
     let cur = p.pages[p.cur_page.to_u64()]
-    let (least, most) = (cur.content_w, cur.content_w)
-    if p.pages_alike { return (least, most) }
+    let widths = [cur.content_w]
+    if p.pages_alike { return widths }
     for name in [p.cur_page_name.clone(), ""] {
         for n in 1u32..3u32 {
             let next = new_page_builder_named(p.sheet, p.options, p.cur_page + n, name, false, p.root_dir, cur.print_scale)
-            least = f64_min(least, next.content_w)
-            most = f64_max(most, next.content_w)
+            widths.push(next.content_w)
         }
     }
-    (least, most)
+    widths
+}
+
+// The width inside the boxes around the content that is placed, on a page with `page_w` for content
+priv fn Paginator.room_w(p: Paginator, page_w: f64) -> f64 {
+    let room = page_w
+    let off: f64 = 0.0
+    for i in 0..p.rooms.len() {
+        let (w, r) = p.rooms[i]
+        if i == 0u64 || std.f64.abs(w - page_w) < off {
+            off = std.f64.abs(w - page_w)
+            room = r
+        }
+    }
+    room
 }
 
 // Gives a long table with a width in percent, and its columns, the width that the boxes around it have on
@@ -4223,34 +4235,33 @@ priv fn box_laid_page_w(b: LayoutBox, extras: [LayoutExtra], default_w: f64) -> 
     default_w
 }
 
-priv fn adjust_auto_width_box(mut b: LayoutBox, dw: f64, style_pool: StylePool, edge_pool: EdgePool, mut extras: Vec<LayoutExtra>, depth: u32) -> () {
-    if depth >= 32u32 || std.f64.abs(dw) <= 0.5 {
+// The width of the content of a box without a width of its own, in one with `room_w` for content
+priv fn auto_content_w(st: ComputedStyle, e: BoxEdges, room_w: f64) -> f64 {
+    let free_w = room_w - e.margin.left - e.margin.right - e.border.left - e.border.right - e.padding.left - e.padding.right
+    clamp_content_width(st, free_w, room_w, e.padding, e.border)
+}
+
+// Fits a box laid out in a width of `old_w` to one of `new_w`, without laying out its lines again.
+priv fn adjust_auto_width_box(mut b: LayoutBox, old_w: f64, new_w: f64, style_pool: StylePool, edge_pool: EdgePool, mut extras: Vec<LayoutExtra>, depth: u32) -> () {
+    if depth >= 32u32 || std.f64.abs(new_w - old_w) <= 0.5 {
         return
     }
     let st = style_pool.styles[b.style_id.to_u64()]
     if !st.width.is_auto() || b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None {
         return
     }
-    let new_w = f64_max(0.0, b.rect.w + dw)
-    if dw > 0.0 && st.max_width.resolve_opt(0.0) is .Some(max_w) && st.max_width.resolve_opt(1.0) is .Some(max_w_1) {
-        if max_w_1 > max_w {
-            new_w = b.rect.w + dw * f64_min(1.0, max_w_1 - max_w)
-        } else {
-            let e = edge_pool.edges[b.edges_id.to_u64()]
-            let edges_w = e.padding.left + e.padding.right + e.border.left + e.border.right
-            new_w = f64_min(new_w, f64_max(b.rect.w, to_content_w(st, max_w, e.padding, e.border) + edges_w))
-        }
-    }
-    let actual_dw = new_w - b.rect.w
-    b.rect.w = new_w
+    let e = edge_pool.edges[b.edges_id.to_u64()]
+    let dw = auto_content_w(st, e, new_w) - auto_content_w(st, e, old_w)
+    let content_w = b.rect.w - e.border.left - e.border.right - e.padding.left - e.padding.right
+    b.rect.w = f64_max(0.0, b.rect.w + dw)
     if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < extras.len() {
         if extras[b.extra_id.to_u64()].content_rect_override is .Some(cr) {
-            let ncr = Rect { x: cr.x, y: cr.y, w: f64_max(0.0, cr.w + actual_dw), h: cr.h }
+            let ncr = Rect { x: cr.x, y: cr.y, w: f64_max(0.0, cr.w + dw), h: cr.h }
             extras[b.extra_id.to_u64()].content_rect_override = .Some(ncr)
         }
     }
     for ci in 0..b.children.len() {
-        adjust_auto_width_box(mut b.children[ci], actual_dw, style_pool, edge_pool, mut extras, depth + 1u32)
+        adjust_auto_width_box(mut b.children[ci], content_w, content_w + dw, style_pool, edge_pool, mut extras, depth + 1u32)
     }
 }
 
@@ -4326,8 +4337,8 @@ priv fn maybe_relayout_slot_for_cur_page(
         }
     }
     if std.mem.take(mut slot) is .Some(b) {
-        let dw = (cur_pg_w - b_laid_w) * p.width_share
-        adjust_auto_width_box(mut b, dw, p.style_pool, p.edge_pool, mut p.extras, 0u32)
+        let (old_w, new_w) = (p.room_w(b_laid_w) - anc_inset, p.room_w(cur_pg_w) - anc_inset)
+        adjust_auto_width_box(mut b, old_w, new_w, p.style_pool, p.edge_pool, mut p.extras, 0u32)
         let eidx = box_extra_ensure(mut b, mut p.extras)
         p.extras[eidx].laid_page_w = cur_pg_w
         slot = .Some(move b)
@@ -15596,8 +15607,8 @@ pub struct StreamingPaginatorSession {
     priv root_x: f64
     // The width of the page that what follows the table is laid out for
     priv tail_page_w: f64 = 0.0
-    // `width_share` in each open box, from the outside in
-    priv tail_shares: Vec<f64> = []
+    // The width inside each open box, from the outside in, for the page widths that may come
+    priv tail_rooms: Vec<(f64, Vec<f64>)> = []
     priv table: LayoutBox
     priv headers: Vec<LayoutBox>
     priv footers: Vec<LayoutBox>
@@ -17568,16 +17579,12 @@ pub fn StreamingPaginatorSession.layout_eof_tail_wrapped(
 ) -> (Vec<LayoutBox>, Vec<Vec<LayoutBox>>, Vec<BorderSide>) {
     let ws: Vec<f64> = []
     // It may go on on a page of another width, where it isn't laid out again.
-    let (least, most) = sess.p.page_w_range()
-    sess.tail_page_w = least
-    let widths = sess.p.wrapper_widths(sess.open_wrappers.view_of(), least)
-    least = f64_min(least, sess.p.laid_page_w)
-    most = f64_max(most, sess.p.laid_page_w)
-    if most - least > 0.5 {
-        let narrow = sess.p.wrapper_widths(sess.open_wrappers.view_of(), least)
-        let wide = sess.p.wrapper_widths(sess.open_wrappers.view_of(), most)
-        for i in 0..wide.len() { sess.tail_shares.push((wide[i] - narrow[i]) / (most - least)) }
-    }
+    let page_ws = sess.p.next_page_widths()
+    sess.tail_page_w = page_ws[0]
+    for w in page_ws { sess.tail_page_w = f64_min(sess.tail_page_w, w) }
+    let widths = sess.p.wrapper_widths(sess.open_wrappers.view_of(), sess.tail_page_w)
+    page_ws.push(sess.p.laid_page_w)
+    for w in page_ws { sess.tail_rooms.push((w, sess.p.wrapper_widths(sess.open_wrappers.view_of(), w))) }
     let wi = widths.len()
     while wi > 0u64 {
         wi -= 1u64
@@ -17715,7 +17722,8 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
         let wf_opt: Option<OpenWrapperFrame> = try { .Some(sess.open_wrappers.pop()?) } catch { std.NotFound { .. } => .None }
         let .Some(wf) = move wf_opt else { break }
         let place_x = wf.x_offset + wf.content_x_off
-        if sess.open_wrappers.len() < sess.tail_shares.len() { sess.p.width_share = sess.tail_shares[sess.open_wrappers.len()] }
+        sess.p.rooms = []
+        for (w, rooms) in sess.tail_rooms { sess.p.rooms.push((w, rooms[sess.open_wrappers.len()])) }
         if lvl < trailing_levels.len() {
             let eof_trails = std.mem.take(mut trailing_levels[lvl])
             // Content that is parsed after the table is laid out on its own, from the wrapper's content edge.
@@ -17729,7 +17737,7 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
         sess_place_flow_boxes(mut sess, move end_content, wf.x_offset, mut prev_mb, mut brk_after, mut fonts, images.view_of())
         let wf_mb = box_margin(wf.box_shell, sess.p.edge_pool).bottom
         let wf_brk = sess.p.style_pool.styles[wf.box_shell.style_id.to_u64()].break_after
-        sess.p.width_share = 1.0
+        sess.p.rooms = []
         let end_page = sess.p.cur_page
         close_streaming_wrapper_frame(mut sess.p, move wf)
         // The bottom edge of the wrapper may already have gone to a new page.
