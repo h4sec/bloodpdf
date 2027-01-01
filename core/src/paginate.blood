@@ -2826,10 +2826,13 @@ priv fn record_box_own_metadata(mut p: Paginator, b: LayoutBox, page_index: u32,
                     run_pairs_set(mut p.pages[pg_u].running_last, rname, rid)
                 }
             }
-            if !p.extras[eidx].anchor_id.is_empty() && !p.anchor_ids.contains(p.extras[eidx].anchor_id) {
-                let aid = p.anchors.len().to_u32()
-                p.anchors.push(AnchorPos { page_index, y: transform.d * y_pos + transform.f })
-                p.anchor_ids.insert(p.extras[eidx].anchor_id.clone(), aid)
+            if !p.extras[eidx].anchor_id.is_empty() {
+                for name in p.extras[eidx].anchor_id.split("\n") {
+                    if p.anchor_ids.contains(name) { continue }
+                    let aid = p.anchors.len().to_u32()
+                    p.anchors.push(AnchorPos { page_index, y: transform.d * y_pos + transform.f })
+                    p.anchor_ids.insert(name.clone(), aid)
+                }
             }
             let h_lvl = p.extras[eidx].heading_level
             if h_lvl >= 1u8 && !p.extras[eidx].heading_text.is_empty() {
@@ -17616,6 +17619,11 @@ pub fn StreamingPaginatorSession.layout_eof_tail_wrapped(
     for w in page_ws { sess.tail_page_w = f64_min(sess.tail_page_w, w) }
     page_ws.push(sess.p.laid_page_w)
     for w in page_ws { sess.tail_rooms.push((w, sess.p.wrapper_widths(sess.open_wrappers.view_of(), w))) }
+    // The rows are placed, so the next footnote has the next number.
+    if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+        lazy.footnote_counter = sess.p.running_footnote_num
+        sess.p.lazy_ctx = .Some(move lazy)
+    }
     let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
     let tail = sess.layout_tail(tbody_id, min_node_id, content_w, content_h, mut images, mut fonts)
     sess.tail_has_late = sess.p.lazy_ctx is .Some(lazy) && lazy_has_late(lazy, late_mark)
@@ -17728,11 +17736,8 @@ pub fn StreamingPaginatorSession.layout_eof_tail(
     (move ef, move flat, move tb)
 }
 
-// Keep the end-of-file tail (extra <tfoot> rows and the <body> content after the
-// table) alive. layout_eof_tail allocates their text runs and extras before the
-// last rows are streamed. A table page break rewinds the pools to
-// table_run_mark, which would drop the tail's runs: the footer and the trailing
-// content then vanish or show text from other rows. Move the mark above the tail.
+// Keeps the end-of-file tail (extra <tfoot> rows and the <body> content after the table) alive. A page break
+// in the table rewinds the pools to table_run_mark, so the mark has to be above what layout_eof_tail allocated.
 pub fn StreamingPaginatorSession.protect_eof_tail(mut sess: StreamingPaginatorSession) -> () {
     sess_keep_pools(mut sess)
 }

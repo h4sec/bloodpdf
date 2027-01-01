@@ -6979,6 +6979,13 @@ priv fn inline_has_oof_descendant(state: LayoutState, node_id: u32, depth: u32) 
     false
 }
 
+// Where the footnote `id` is in `state.footnotes`, which only has those of this part of the document.
+priv fn own_footnote(state: LayoutState, id: u32) -> Option<u64> {
+    if id == 0xFFFF_FFFFu32 || id < state.fn_id_offset { return .None }
+    let i = (id - state.fn_id_offset).to_u64()
+    if i < state.footnotes.len() { .Some(i) } else { .None }
+}
+
 priv fn increment_footnote_counter(mut state: LayoutState) -> u32 {
     let n = state.counters.len()
     for ri in 0..n {
@@ -11032,15 +11039,11 @@ priv fn emit_inline_text_run(
         ri_out
     }
     state.runs.tag_run(r_idx, geom.tag_id)
-    if geom.fn_call_id != 0xFFFF_FFFFu32 && geom.fn_call_id.to_u64() < state.footnotes.len() {
-        if state.footnotes[geom.fn_call_id.to_u64()].call_run_idx == 0xFFFF_FFFFu32 {
-            state.footnotes[geom.fn_call_id.to_u64()].call_run_idx = r_idx
-        }
+    if own_footnote(state, geom.fn_call_id) is .Some(i) && state.footnotes[i].call_run_idx == 0xFFFF_FFFFu32 {
+        state.footnotes[i].call_run_idx = r_idx
     }
-    if geom.fn_marker_id != 0xFFFF_FFFFu32 && geom.fn_marker_id.to_u64() < state.footnotes.len() {
-        if state.footnotes[geom.fn_marker_id.to_u64()].marker_run_idx == 0xFFFF_FFFFu32 {
-            state.footnotes[geom.fn_marker_id.to_u64()].marker_run_idx = r_idx
-        }
+    if own_footnote(state, geom.fn_marker_id) is .Some(i) && state.footnotes[i].marker_run_idx == 0xFFFF_FFFFu32 {
+        state.footnotes[i].marker_run_idx = r_idx
     }
     let rw_shaped = state.runs.run_width(r_idx.to_u64())
     let shaped_w = if rw_shaped > 0.0 { rw_shaped } else { geom.est_w }
@@ -28192,8 +28195,17 @@ priv fn layout_anonymous_block_into(
     avail_h: f64,
     mut out: Vec<LayoutBox>,
 ) -> () {
+    // Links to the inline elements lead to the start of the block.
     let last = first
-    while state.dom.next_sibling(last) != end { last = state.dom.next_sibling(last) }
+    let anchors = ""
+    while true {
+        if line_part(state, last, WhiteSpace.Normal) is LinePart.Inline && state.dom.node_get_attr(last, "id") is .Some(id) {
+            if !anchors.is_empty() { anchors.push("\n") }
+            anchors.push(id.trim())
+        }
+        if state.dom.next_sibling(last) == end { break }
+        last = state.dom.next_sibling(last)
+    }
     let node_id = state.dom.nodes.len()
     let node = node_id.to_u32()
     let st = state.styled.pool.get(anonymous_item_style(mut state, state.styled.node_style_id(parent_id)))
@@ -28220,6 +28232,10 @@ priv fn layout_anonymous_block_into(
     state.styled.node_style.truncate(node_id)
     // White space alone makes no block, so the margins next to it still collapse.
     if out.len() > first_new && out[first_new].children.is_empty() && out[first_new].rect.h == 0.0 { out.truncate(first_new) }
+    if out.len() > first_new && !anchors.is_empty() {
+        let eidx = box_extra_ensure(mut out[first_new], mut state.extras)
+        state.extras[eidx].anchor_id = anchors
+    }
 }
 
 // Lays out the children of `parent_id` after `prev` (all if that is none) that are parsed after `min_node_id`, each in its own box.
