@@ -4253,7 +4253,7 @@ priv fn adjust_auto_width_box(
     if depth >= 32u32 { return false }
     let st = style_pool.styles[b.style_id.to_u64()]
     if b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None
-        || st.width.is_intrinsic() || st.min_width.is_intrinsic() || st.max_width.is_intrinsic()
+        || st.width.is_intrinsic() || st.min_width.is_intrinsic() || st.max_width.is_intrinsic() || st.aspect_ratio > 0.0
         || !st.width.is_auto() && new_w > old_w && !whole
     {
         return false
@@ -15620,6 +15620,9 @@ pub struct StreamingPaginatorSession {
     // The width of the page that what follows the table is laid out for
     priv tail_page_w: f64 = 0.0
     priv tail_has_late: bool = false
+    // The same laid out for the page that the last row is on, and its width
+    priv tail_here: Vec<Vec<LayoutBox>> = []
+    priv tail_here_w: f64 = 0.0
     // The width inside each open box, from the outside in, for the page widths that may come
     priv tail_rooms: Vec<(f64, Vec<f64>)> = []
     priv table: LayoutBox
@@ -17603,11 +17606,9 @@ pub fn StreamingPaginatorSession.layout_eof_tail_wrapped(
     tail
 }
 
-// Lays out what follows the table again if it is laid out for a narrower page and ends on this one.
-pub fn StreamingPaginatorSession.refit_eof_tail(
+// Lays out what follows the table once more, for the page that the last row is on, if that is a wider one.
+pub fn StreamingPaginatorSession.layout_tail_here(
     mut sess: StreamingPaginatorSession,
-    extra_footers: [LayoutBox],
-    mut trailing_levels: Vec<Vec<LayoutBox>>,
     tbody_id: u32,
     min_node_id: u32,
     content_w: f64,
@@ -17615,24 +17616,29 @@ pub fn StreamingPaginatorSession.refit_eof_tail(
     mut images: Vec<DecodedImage>,
     mut fonts: FontRegistry,
 ) -> () {
+    let narrow_w = sess.tail_page_w
     let page_w = sess.p.pages[sess.p.cur_page.to_u64()].content_w
-    if page_w - sess.tail_page_w <= 0.5 || sess.tail_has_late { return }
-    let h = sess.tfoot_h + sess.table_bot_inset
-    for b in extra_footers { h += b.rect.h }
-    for b in sess.bottom_captions { h += b.rect.h }
-    for wf in sess.open_wrappers { h += wf.bot_inset }
-    for boxes in trailing_levels {
-        for b in boxes {
-            let m = box_margin(b, sess.p.edge_pool)
-            h += b.rect.h + f64_max(0.0, m.top) + f64_max(0.0, m.bottom)
-            if subtree_has_forced_break_depth(b, sess.p.style_pool, sess.p.cur_page_name, 0u32) { return }
-        }
-    }
-    if h > sess.p.remaining_h() { return }
+    if page_w - narrow_w <= 0.5 || sess.tail_has_late { return }
     sess.tail_page_w = page_w
     let (_, levels, _) = sess.layout_tail(tbody_id, min_node_id, content_w, content_h, mut images, mut fonts)
-    trailing_levels = move levels
+    sess.tail_here = move levels
+    sess.tail_here_w = page_w
+    sess.tail_page_w = narrow_w
     sess.protect_eof_tail()
+}
+
+// Whether the boxes end on this page if they come next, `gap` below the last one.
+priv fn Paginator.ends_here(p: Paginator, boxes: [LayoutBox], gap: f64) -> bool {
+    let room = p.remaining_h() - f64_max(0.0, gap)
+    for b in boxes {
+        let m = box_margin(b, p.edge_pool)
+        room -= f64_max(0.0, m.top)
+        if b.rect.h > room || inflow_overflow_bottom(b, p.style_pool, 0u32) > b.rect.y + room + FIT_SLACK || subtree_has_forced_break_depth(b, p.style_pool, p.cur_page_name, 0u32) {
+            return false
+        }
+        room -= b.rect.h + f64_max(0.0, m.bottom)
+    }
+    true
 }
 
 priv fn StreamingPaginatorSession.layout_tail(
@@ -17790,6 +17796,13 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
             // Content that is parsed after the table is laid out on its own, from the wrapper's content edge.
             let eof_x = place_x + wf.box_shell.rect.x
             sess.p.laid_page_w = sess.tail_page_w
+            if lvl < sess.tail_here.len() && !is_forced_break(brk_after)
+                && std.f64.abs(sess.p.pages[sess.p.cur_page.to_u64()].content_w - sess.tail_here_w) <= 0.5
+                && sess.p.ends_here(sess.tail_here[lvl].view_of(), prev_mb)
+            {
+                eof_trails = std.mem.take(mut sess.tail_here[lvl])
+                sess.p.laid_page_w = sess.tail_here_w
+            }
             sess_place_flow_boxes(mut sess, move eof_trails, eof_x, mut prev_mb, mut brk_after, mut fonts, images.view_of())
         }
         // Laid out with the first rows: only content that the wrapper generates at its end.

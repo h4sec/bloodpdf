@@ -3974,6 +3974,9 @@ test "what follows a streamed table is placed as after a short one if the pages 
         "@page:left{size:180pt 240pt}",
         "@page:right{size:180pt 240pt}",
         "@page{size:180pt 240pt}@page wide{size:400pt 240pt}section{page:wide}p{break-before:page}",
+        "@page:right{size:180pt 240pt}table{break-after:page}",
+        "@page:right{size:180pt 240pt}table{margin-bottom:70pt}",
+        "@page:right{size:180pt 240pt}p{padding-top:20%}",
     ] {
         for rows in [90u64, 110u64, 118u64, 119u64] {
             let found = [rows, rows + 40u64].map(|n| engine_test_places(
