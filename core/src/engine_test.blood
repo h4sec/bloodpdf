@@ -3925,58 +3925,6 @@ test "text between the blocks of a long document is kept on its line" {
     }
 }
 
-test "cells of several lines far down a streamed table don't widen their column" {
-    let rows = engine_test_rows(135u64, "<tr><td>Row</td><td>COL</td></tr>")
-    for cell in [
-        "Line one<br>Line two<br>Line three",
-        "<div>Street</div><div>Street</div><div>Street</div>",
-        "<UL><LI>Street<LI>Street</UL>",
-        "<ul><li>Northwest</li><li>Southeast</li></ul>",
-        "LOCATIONS<ul><li>EAST</li><li>SW</li></ul>",
-        "<ul><li>Shipping<ul><li>North</li><li>South</li></ul></li></ul>",
-        "ALASKA<br>OREGON",
-        "Street&nbsp;&nbsp;&nbsp;1<br><span>Louisiana</span>",
-        // The widest text isn't the longest.
-        "California<br>California</td><td></td></tr><tr><td>OKLAHOMA<br>Louisiana",
-    ] {
-        let row = "<tr><td>$cell</td><td>COL</td></tr>"
-        let css = "table{width:60pt}"
-        let (early, _) = engine_test_places(css, "<table>$row$rows</table>", ["COL"])
-        let (late, _) = engine_test_places(css, "<table>$rows$row</table>", ["COL"])
-        assert early[0].len() == 136u64 && late[0].len() == 136u64
-        assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
-    }
-}
-
-test "cells with more than plain lines far down a streamed table widen their column" {
-    let rows = engine_test_rows(135u64, "<tr><td>Row</td><td>COL</td></tr>")
-    for (css, cell) in [
-        ("", "<div style='DISPLAY: inline'>CALIFORNIA</div><div style='display:inline'>LOUISIANA</div>"),
-        (".a div{display:inline-block}", "<div>CALIFORNIA</div><div>LOUISIANA</div>"),
-        (".a .row{display:flex}", "<div class='b row'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
-        ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
-        ("#a\\ b{display:flex}", "<div id='a b'><p>CALIFORNIA</p><p>LOUISIANA</p></div>"),
-        (".a\\=b{column-width:20pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
-        (".a i{display:none}", "CALIFORNIA<br class='i'><i><br></i>LOUISIANA"),
-        ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
-        ("", "CALIFORNIA<div hidden></div>LOUISIANA"), ("", "<h2>CALIFORNIA</h2><h2>LOUISIANA</h2>"),
-        ("div div{position:fixed}", "<div>CALIFORNIA<div></div>LOUISIANA</div>"), ("td .in{margin:0 5pt}", "<p class=in>CALIFORNIA</p><p class=in>LOUISIANA</p>"),
-    ] {
-        let style = "table{width:60pt}td{white-space:nowrap}$css"
-        let (early, _) = engine_test_places(style, "<table class=a><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
-        let (late, _) = engine_test_places(style, "<table class=a>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
-        assert early[0].len() == 136u64 && late[0].len() == 136u64
-        let (joined, _) = engine_test_places(style, "<table class=a><tr><td>CALIFORNIALOUISIANA</td><td>COL</td></tr>$rows</table>", ["COL"])
-        assert late[0][0].0 > f64_max(early[0][0].0, joined[0][0].0) - 0.01
-    }
-    // Rules for other elements leave a cell its lines.
-    let style = "table{width:60pt}header{display:flex}td{font-size:8pt}p{margin:0 0 3pt;color:red}"
-    let cell = "<p class='note'>California</p><p>California</p>"
-    let (early, _) = engine_test_places(style, "<table><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
-    let (late, _) = engine_test_places(style, "<table>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
-    assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
-}
-
 test "what follows a streamed table is placed as after a short one if the pages differ" {
     let words: [str] = ["LOOSE", "PARA", "TAIL"]
     // With 40 rows more, the last one is two pages later.
@@ -4008,6 +3956,9 @@ test "what follows a streamed table is placed as after a short one if the pages 
             }
         }
     }
+    // A box and the boxes in it are as wide as each page that they go on.
+    let split = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}p{background:#eee}</style></head><body><table>${engine_test_rows(130u64)}</table><div><p>A</p><p style='break-before:page'>B</p></div></body></html>", opts)
+    assert engine_test_count_ascii(split.pdf_bytes.view_of(), " 260.25 ") == 1u32 && engine_test_count_ascii(split.pdf_bytes.view_of(), " 220.5 ") == 1u32
     // It fits on the narrowest page that it may be on, whichever that is.
     for css in [
         "@page:left{size:180pt 240pt}",

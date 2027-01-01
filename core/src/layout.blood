@@ -25567,13 +25567,15 @@ priv fn measure_section_cols(
                 if max_word.is_empty() && max_line.is_empty() { continue }
                 let st_c = state.styled.pool.styles[col_sample_sid[c].to_u64()]
                 let chr = col_sample_chrome[c]
-                for text in "$max_word\n$max_line".split("\n") {
-                    // A tab for each list around the text, which has an indent of 30pt
-                    let plain = text.replace("\t", "")
-                    let iw_t = measure_text_intrinsic(fonts, trim_item_edge_spaces(plain, st_c.white_space), st_c)
-                    let rest = chr + 30.0 * (text.len() - plain.len()).to_f64()
-                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_t.min_w + rest))
-                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_t.max_w + rest))
+                if !max_word.is_empty() {
+                    let iw_w = measure_text_intrinsic(fonts, max_word, st_c)
+                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_w.min_w + chr))
+                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_w.max_w + chr))
+                }
+                if !max_line.is_empty() {
+                    let iw_l = measure_text_intrinsic(fonts, max_line, st_c)
+                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_l.min_w + chr))
+                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_l.max_w + chr))
                 }
             }
         }

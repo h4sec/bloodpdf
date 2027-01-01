@@ -4248,7 +4248,7 @@ priv fn adjust_auto_width_box(mut b: LayoutBox, old_w: f64, new_w: f64, style_po
         return
     }
     let st = style_pool.styles[b.style_id.to_u64()]
-    if st.width.is_intrinsic() || b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None {
+    if st.width.is_intrinsic() || st.min_width.is_intrinsic() || st.max_width.is_intrinsic() || b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None {
         return
     }
     let e = edge_pool.edges[b.edges_id.to_u64()]
@@ -4261,16 +4261,23 @@ priv fn adjust_auto_width_box(mut b: LayoutBox, old_w: f64, new_w: f64, style_po
             extras[b.extra_id.to_u64()].content_rect_override = .Some(ncr)
         }
     }
+    // Columns keep their places.
+    if st.column_count > 1u32 || !st.column_width.is_auto() { return }
     for ci in 0..b.children.len() {
         adjust_auto_width_box(mut b.children[ci], content_w, content_w + dw, style_pool, edge_pool, mut extras, depth + 1u32)
     }
+}
+
+// The page width that a box is laid out for if it has none of its own: that of its parent, which was fitted with it
+priv fn Paginator.default_laid_w(p: Paginator, parent: Option<(f64, f64, bool, f64)>) -> f64 {
+    if parent is .Some((_, _, _, laid_w)) { laid_w } else { p.laid_page_w }
 }
 
 priv fn maybe_relayout_slot_for_cur_page(
     mut p: Paginator,
     mut slot: Option<LayoutBox>,
     frames: [PlaceFrame],
-    cur_frame_inset_opt: Option<(f64, f64, bool)>,
+    cur_frame_inset_opt: Option<(f64, f64, bool, f64)>,
     mut fonts: FontRegistry,
     images: [DecodedImage],
 ) -> bool {
@@ -4283,7 +4290,7 @@ priv fn maybe_relayout_slot_for_cur_page(
         if st.position == Position.Absolute || st.position == Position.Fixed || b.kind == BoxKind.TextLine || b.kind == BoxKind.Inline {
             return false
         }
-        b_laid_w = box_laid_page_w(b, p.extras.view_of(), p.laid_page_w)
+        b_laid_w = box_laid_page_w(b, p.extras.view_of(), p.default_laid_w(cur_frame_inset_opt))
         if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < p.extras.len() {
             nid_opt = p.extras[b.extra_id.to_u64()].node_id
         }
@@ -4305,7 +4312,7 @@ priv fn maybe_relayout_slot_for_cur_page(
         parent_cx = frames[fi].content_x
         parent_rtl = frames[fi].is_rtl
     }
-    if cur_frame_inset_opt is .Some((cf_inset, cf_cx, cf_rtl)) {
+    if cur_frame_inset_opt is .Some((cf_inset, cf_cx, cf_rtl, _)) {
         if cf_inset < 0.0 {
             return false
         }
@@ -4697,7 +4704,7 @@ priv fn step_place_frame(
         }
         if p.try_dispatch_or_push_frame(
             mut child_slot, frame.x_offset, frame.flex_row_gap.is_some(), mut frames,
-            .Some((frame.h_inset, frame.content_x, frame.is_rtl)),
+            .Some((frame.h_inset, frame.content_x, frame.is_rtl, frame.laid_page_w)),
             fixed_boxes, mut fonts, images,
         ) {
             let cf: Option<PlaceFrame> = try { .Some(frames.pop()?) } catch { std.NotFound { .. } => .None }
@@ -4896,7 +4903,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     // Whether the box is a flex or grid item whose height the container has set.
     is_sized_item: bool,
     mut frames: Vec<PlaceFrame>,
-    cur_frame_inset_opt: Option<(f64, f64, bool)>,
+    cur_frame_inset_opt: Option<(f64, f64, bool, f64)>,
     fixed_boxes: [LayoutBox],
     mut fonts: FontRegistry,
     images: [DecodedImage],
@@ -4926,7 +4933,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     let box_widows: u64 = 1u64
     let need_consume_bb = false
     let need_consume_ba = false
-    let box_laid_w = p.laid_page_w
+    let box_laid_w = p.default_laid_w(cur_frame_inset_opt)
     match slot {
         .None => return false
         .Some(box) => {
@@ -4951,7 +4958,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
             box_h = box.rect.h
             box_has_explicit_h = has_definite_block_size(p.style_pool.styles[sid])
             own_mt = effective_margin_top(box, p.style_pool, p.edge_pool, 0u32)
-            box_laid_w = box_laid_page_w(box, p.extras.view_of(), p.laid_page_w)
+            box_laid_w = box_laid_page_w(box, p.extras.view_of(), box_laid_w)
             // R2-PAG-05: Always collapse redundant forced break-before/break-after on first/last-child chains
             if is_forced_break(brk_before) {
                 need_consume_bb = true

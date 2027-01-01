@@ -14179,39 +14179,6 @@ pub fn CssStyleSession.can_stream_children(s: CssStyleSession) -> bool {
     !s.index.need_elem_cnt && !s.index.need_prev_elem && !s.index.need_type_idx
 }
 
-// The classes, ids and tags of elements whose text the document's rules can make wider, or put beside other text;
-// "*": any element. Rules for all cells or rows only count if they change how lines are laid out, because the style
-// of a cell is known.
-pub fn CssStyleSession.line_width_names(s: CssStyleSession) -> Map<str, bool> {
-    let names: Map<str, bool> = Map.new()
-    for r in s.index.rules {
-        if r.is_ua { continue }
-        let subject = r.sel.compounds[r.sel.compounds.len() - 1]
-        let name = if !subject.ids.is_empty() { subject.ids[0].clone() }
-            else if !subject.classes.is_empty() { subject.classes[0].clone() }
-            else if !subject.tag.is_empty() { subject.tag.clone() }
-            else { "*" }
-        let of_cells = r.sel.pseudo_elem == CssPseudoElem.None && packed_str_has(";td;th;tr;tbody;table;body;html;", name)
-        let counts = for d in r.declarations {
-            let prop = std.text.ascii_lower_str(d.property)
-            let is_safe = if of_cells {
-                prop != "display" && !prop.starts_with("column")
-            } else if prop == "margin" || prop == "padding" {
-                let sides = css_split_ws_tokens(std.text.ascii_lower_str(d.value))
-                if sides.is_empty() { continue }
-                let right = std.num.min(sides.len(), 2u64) - 1u64
-                let left = if sides.len() == 4u64 { 3u64 } else { right }
-                packed_str_has(";0;0px;0pt;", sides[left]) && packed_str_has(";0;0px;0pt;", sides[right])
-            } else {
-                packed_str_has(";color;background;background-color;text-align;vertical-align;line-height;box-sizing;height;min-height;margin-top;margin-bottom;padding-top;padding-bottom;border-top;border-bottom;break-before;break-after;break-inside;page-break-before;page-break-after;page-break-inside;orphans;widows;", prop)
-            }
-            if !is_safe && !prop.starts_with("--") { break true }
-        } else { false }
-        if counts { names.insert(name, true) }
-    }
-    names
-}
-
 pub fn CssStyleSession.node_style_id(s: CssStyleSession, node_id: u32) -> u32 {
     let idx = node_id.to_u64()
     if idx < s.node_style.len() { s.node_style[idx] } else { 0u32 }
