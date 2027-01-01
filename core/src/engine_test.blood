@@ -3956,9 +3956,12 @@ test "what follows a streamed table is placed as after a short one if the pages 
             }
         }
     }
-    // A box and the boxes in it are as wide as each page that they go on.
-    let split = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}p{background:#eee}</style></head><body><table>${engine_test_rows(130u64)}</table><div><p>A</p><p style='break-before:page'>B</p></div></body></html>", opts)
-    assert engine_test_count_ascii(split.pdf_bytes.view_of(), " 260.25 ") == 1u32 && engine_test_count_ascii(split.pdf_bytes.view_of(), " 220.5 ") == 1u32
+    // A box and the boxes in it are as wide as each page that they go on, but never wider.
+    for (css, wide) in [("", 1u32), ("div{width:100%}", 0u32), ("div{display:flex;flex-direction:column}", 1u32)] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}p{background:#eee}$css</style></head><body><table>${engine_test_rows(130u64)}</table><div><p>A</p><p style='break-before:page'>B</p></div></body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 260.25 ") == wide
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), " 220.5 ") == 2u32 - wide
+    }
     // It fits on the narrowest page that it may be on, whichever that is.
     for css in [
         "@page:left{size:180pt 240pt}",
