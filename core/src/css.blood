@@ -2735,6 +2735,80 @@ priv fn CssNodePropStore.set(mut st: CssNodePropStore, node_id: u32, pairs: [str
     }
 }
 
+@derive(Copy)
+priv struct CssNodePropMark {
+    kv_len: u64
+    stored_bytes: u64
+    had_slot: bool
+    prev_start: u32
+    prev_len: u32
+}
+
+priv fn CssNodePropStore.clear_node(mut st: CssNodePropStore, node_id: u32) {
+    if st.idx.lookup(node_id) is .Some(slot) {
+        let su = slot.to_u64()
+        let old_len = st.lens[su].to_u64()
+        if old_len > 0u64 {
+            let base = st.starts[su].to_u64()
+            let old_bytes: u64 = 0u64
+            for i in 0u64..old_len {
+                old_bytes += st.kv[base + i].len()
+                st.kv[base + i] = ""
+            }
+            if base + old_len == st.kv.len() {
+                st.kv.truncate(base)
+            }
+            st.stored_bytes = if st.stored_bytes >= old_bytes { st.stored_bytes - old_bytes } else { 0u64 }
+            st.lens[su] = 0u32
+        }
+    }
+}
+
+priv fn CssNodePropStore.mark_node(st: CssNodePropStore, node_id: u32) -> CssNodePropMark {
+    if st.idx.lookup(node_id) is .Some(slot) {
+        let su = slot.to_u64()
+        CssNodePropMark {
+            kv_len: st.kv.len()
+            stored_bytes: st.stored_bytes
+            had_slot: true
+            prev_start: st.starts[su]
+            prev_len: st.lens[su]
+        }
+    } else {
+        CssNodePropMark {
+            kv_len: st.kv.len()
+            stored_bytes: st.stored_bytes
+            had_slot: false
+            prev_start: 0u32
+            prev_len: 0u32
+        }
+    }
+}
+
+priv fn CssNodePropStore.restore_node(mut st: CssNodePropStore, node_id: u32, mark: CssNodePropMark, prev_kv: [str]) {
+    if st.kv.len() > mark.kv_len {
+        st.kv.truncate(mark.kv_len)
+    }
+    st.stored_bytes = mark.stored_bytes
+    if st.idx.lookup(node_id) is .Some(slot) {
+        let su = slot.to_u64()
+        if mark.had_slot {
+            st.starts[su] = mark.prev_start
+            st.lens[su] = mark.prev_len
+            let base = mark.prev_start.to_u64()
+            let plen = mark.prev_len.to_u64()
+            if plen == prev_kv.len() && base + plen <= st.kv.len() {
+                for i in 0u64..plen {
+                    st.kv[base + i] = prev_kv[i].clone()
+                }
+            }
+        } else {
+            st.starts[su] = mark.kv_len.to_u32()
+            st.lens[su] = 0u32
+        }
+    }
+}
+
 // All (name, value) pairs a node holds, flattened (empty when none).
 priv fn CssNodePropStore.get_all(st: CssNodePropStore, node_id: u32) -> Vec<str> {
     let out: Vec<str> = []
@@ -2928,11 +3002,11 @@ priv fn css_resolve_var_core(
     mut budget: CssVarBudget,
     depth: u32,
 ) -> Option<str> {
-    if depth >= 32 || budget.exhausted || node_props.doc_expansions >= CSS_VAR_DOC_MAX_EXPANSIONS || node_props.doc_bytes >= CSS_VAR_DOC_MAX_BYTES {
-        return .None
-    }
     if !css_has_var_call(raw) {
         return .Some(raw.clone())
+    }
+    if depth >= 32 || budget.exhausted || node_props.doc_expansions >= CSS_VAR_DOC_MAX_EXPANSIONS || node_props.doc_bytes >= CSS_VAR_DOC_MAX_BYTES {
+        return .None
     }
     let n = raw.len()
     let out = std.bytes.Bytes.with_capacity(n)
@@ -4889,7 +4963,7 @@ priv const CSS_MAX_LAYER_DEPTH: u64 = 64u64
 
 priv struct CssLayerTreeNode {
     seg: str
-    full_name: str
+    full_names: Vec<str>
     children: Vec<u32>
 }
 
@@ -4906,10 +4980,13 @@ priv fn css_layer_dfs_assign(nodes: [CssLayerTreeNode], mut next_rank: u32, mut 
         } else {
             stack.truncate(top_i)
             if idx != 0u32 {
-                let fn_str = nodes[idx.to_u64()].full_name
-                if !fn_str.is_empty() {
-                    ranks.insert(fn_str.clone(), next_rank)
-                    next_rank += 1u32
+                let fns = nodes[idx.to_u64()].full_names.view_of()
+                for fi in 0..fns.len() {
+                    let fn_str = fns[fi]
+                    if !fn_str.is_empty() && ranks.lookup(fn_str) is .None {
+                        ranks.insert(fn_str.clone(), next_rank)
+                        next_rank += 1u32
+                    }
                 }
             }
         }
@@ -4918,7 +4995,7 @@ priv fn css_layer_dfs_assign(nodes: [CssLayerTreeNode], mut next_rank: u32, mut 
 
 priv fn css_assign_layer_ranks(layer_order: [str], mut rules: Vec<CssRule>) {
     if layer_order.is_empty() { return }
-    let nodes: Vec<CssLayerTreeNode> = [CssLayerTreeNode { seg: "", full_name: "", children: [] }]
+    let nodes: Vec<CssLayerTreeNode> = [CssLayerTreeNode { seg: "", full_names: [], children: [] }]
     for li in 0..layer_order.len() {
         let full = layer_order[li]
         let segs = css_split_top_level(full, '.')
@@ -4941,14 +5018,14 @@ priv fn css_assign_layer_ranks(layer_order: [str], mut rules: Vec<CssRule>) {
                 .Some(cid) => { cur = cid }
                 .None => {
                     let nid = nodes.len().to_u32()
-                    nodes.push(CssLayerTreeNode { seg: seg.clone(), full_name: "", children: [] })
+                    nodes.push(CssLayerTreeNode { seg: seg.clone(), full_names: [], children: [] })
                     nodes[cur.to_u64()].children.push(nid)
                     cur = nid
                 }
             }
-            if si + 1u64 == segs.len() {
-                nodes[cur.to_u64()].full_name = full.clone()
-            }
+        }
+        if cur != 0u32 {
+            nodes[cur.to_u64()].full_names.push(full.clone())
         }
     }
     let ranks: Map<str, u32> = Map.new()
@@ -12919,6 +12996,7 @@ priv fn css_apply_pseudo_matched_list(
         node_props.only_inherited = false
         return
     }
+    let mark = node_props.mark_node(node_id)
     let saved = node_props.get_all(node_id)
     let k: u64 = 0
     while k + 1 < saved.len() {
@@ -12940,7 +13018,12 @@ priv fn css_apply_pseudo_matched_list(
     }
     node_props.element_kv = .Some(move saved)
     let _ = css_apply_matched_list(mut style, parent, mut matched, tree, node_id, mut node_props, rem_pt, rlh_pt, vw_pt, vh_pt, cqw_pt, cqh_pt, mut dummy_svg, false, ch_faces)
-    if std.mem.take(mut node_props.element_kv) is .Some(kv) { node_props.set(node_id, kv.view_of()) }
+    if std.mem.take(mut node_props.element_kv) is .Some(kv) {
+        node_props.restore_node(node_id, mark, kv.view_of())
+    } else {
+        let empty_kv: Vec<str> = []
+        node_props.restore_node(node_id, mark, empty_kv.view_of())
+    }
 }
 
 // HTML "rules for parsing dimension values" ("100", "100px", "50%", "100pt"): a length in px
@@ -14355,8 +14438,10 @@ priv fn css_find_cp_scope(s: CssStyleSession, tree: DomTree, start: u32) -> u32 
     let n = tree.nodes.len()
     let cur = start
     while cur != DOM_NONE && cur.to_u64() < n {
-        if s.node_props.idx.contains(cur) {
-            return cur
+        if s.node_props.idx.lookup(cur) is .Some(slot) {
+            if s.node_props.lens[slot.to_u64()] > 0u32 {
+                return cur
+            }
         }
         cur = tree.nodes[cur.to_u64()].parent
     }
@@ -14475,6 +14560,7 @@ pub fn CssStyleSession.rewind(mut s: CssStyleSession, nodes_len: u64) {
             let su = slot.to_u64()
             let st0 = s.node_props.starts[su].to_u64()
             let ln0 = s.node_props.lens[su].to_u64()
+            if ln0 == 0u64 { continue }
             let ns = new_starts.len().to_u32()
             new_starts.push(new_kv.len().to_u32())
             new_lens.push(ln0.to_u32())
@@ -14627,6 +14713,7 @@ pub fn restyle_subtree_for_containers(
             styled.node_style[idx] = styled.node_style[item.parent_id.to_u64()]
             continue
         }
+        node_props.clear_node(item.node_id)
         let defined_cp = css_compute_single_element(
             tree, dom, index, item.node_id, item.parent_id, item.cp_scope, containers,
             mut rem_pt, mut rlh_pt, vw_pt, vh_pt,

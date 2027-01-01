@@ -684,16 +684,30 @@ priv fn font_parse_kern_refs(b: [u8], rec: TtfTableRecord) -> Vec<KernSubtableRe
         if subs.len() >= max_subs || total_pairs >= max_total_pairs || pos + 6 > table_end {
             break
         }
+        // Single-subtable kern v0 fonts with >10,920 pairs overflow the 16-bit subtable length;
+        // match FreeType/HarfBuzz by using table_end when n_tables == 1 and the table exceeds 64 KiB.
+        let single_u16_overflow = n_tables == 1u64 && table_end - pos > 65535u64
         let sub_len = font_u16_be(b, pos + 2).to_u64()
-        if sub_len < 6 {
+        if !single_u16_overflow && sub_len < 6 {
             break
         }
-        let sub_end = if pos + sub_len < table_end { pos + sub_len } else { table_end }
+        let sub_end = if single_u16_overflow {
+            table_end
+        } else if pos + sub_len < table_end {
+            pos + sub_len
+        } else {
+            table_end
+        }
         let coverage = font_u16_be(b, pos + 4)
         let format = (coverage >> 8) & 0xFFu16
         let is_horizontal = (coverage & 1u16) != 0
         let is_cross = (coverage & 4u16) != 0
-        if format == 0 && is_horizontal && !is_cross && sub_len >= 14u64 && pos + 14 <= sub_end {
+        let has_fmt0_hdr = if single_u16_overflow {
+            table_end - pos >= 14u64
+        } else {
+            sub_len >= 14u64 && pos + 14 <= sub_end
+        }
+        if format == 0 && is_horizontal && !is_cross && has_fmt0_hdr {
             let n_pairs = font_u16_be(b, pos + 6).to_u64()
             let p_off = pos + 14
             let max_pairs = if p_off <= sub_end && p_off <= b.len() {
@@ -726,7 +740,7 @@ priv fn font_parse_kern_refs(b: [u8], rec: TtfTableRecord) -> Vec<KernSubtableRe
                 total_pairs += max_pairs
             }
         }
-        pos += sub_len
+        pos = if single_u16_overflow { sub_end } else { pos + sub_len }
     }
     subs
 }

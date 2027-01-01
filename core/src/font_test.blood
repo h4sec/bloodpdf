@@ -3633,3 +3633,58 @@ test "test_ghsa2_font_registry_count_byte_budget_and_reset" {
     } catch { PdfError { message } => message }
     assert woff_err.contains("budget")
 }
+
+test "test_reg190_kern_single_subtable_u16_overflow_pairs" {
+    // 1. Single-subtable kern v0 Format 0 with n_pairs = 11000:
+    //    actual byte size = 14 + 11000 * 6 = 66014; u16 sub_len wraps to 478 (66014 & 0xFFFF).
+    let np1: u16 = 11000u16
+    let k1 = std.bytes.Bytes.new()
+    k1.push_u16_be(0u16) // version 0
+    k1.push_u16_be(1u16) // n_tables = 1
+    k1.push_u16_be(0u16) // subtable version 0
+    k1.push_u16_be(478u16) // wrapped u16 sub_len = (14 + 11000 * 6) & 0xFFFF
+    k1.push_u16_be(1u16) // coverage: format 0, horizontal
+    k1.push_u16_be(np1)
+    k1.push_u16_be(0u16); k1.push_u16_be(0u16); k1.push_u16_be(0u16) // sr/es/rs
+    for i in 0u16..np1 {
+        let kv: i16 = -((i % 100u16).to_i16() + 1i16)
+        k1.push_u16_be(1u16 + i)
+        k1.push_u16_be(2u16)
+        k1.push_u16_be(kv.to_u16())
+    }
+    let k1_vec = k1.into_vec()
+    let rec1 = TtfTableRecord { tag: font_tag(107, 101, 114, 110), checksum: 0u32, offset: 0u32, length: k1_vec.len().to_u32() }
+    let subs1 = font_parse_kern_refs(k1_vec.view_of(), rec1)
+    assert subs1.len() == 1u64
+    assert subs1[0].n_pairs == np1
+    assert subs1[0].sorted
+    assert font_lookup_kern_raw(k1_vec.view_of(), subs1.view_of(), (1u32 << 16) | 2u32) == -1i16
+    assert font_lookup_kern_raw(k1_vec.view_of(), subs1.view_of(), (5001u32 << 16) | 2u32) == -1i16
+    assert font_lookup_kern_raw(k1_vec.view_of(), subs1.view_of(), (11000u32 << 16) | 2u32) == -100i16
+
+    // 2. Single-subtable kern v0 Format 0 with n_pairs = 10921:
+    //    actual byte size = 14 + 10921 * 6 = 65540; u16 sub_len wraps to 4 (< 6).
+    let np2: u16 = 10921u16
+    let k2 = std.bytes.Bytes.new()
+    k2.push_u16_be(0u16) // version 0
+    k2.push_u16_be(1u16) // n_tables = 1
+    k2.push_u16_be(0u16) // subtable version 0
+    k2.push_u16_be(4u16) // wrapped u16 sub_len = (14 + 10921 * 6) & 0xFFFF
+    k2.push_u16_be(1u16) // coverage: format 0, horizontal
+    k2.push_u16_be(np2)
+    k2.push_u16_be(0u16); k2.push_u16_be(0u16); k2.push_u16_be(0u16) // sr/es/rs
+    for i in 0u16..np2 {
+        let kv: i16 = -((i % 50u16).to_i16() + 5i16)
+        k2.push_u16_be(1u16 + i)
+        k2.push_u16_be(3u16)
+        k2.push_u16_be(kv.to_u16())
+    }
+    let k2_vec = k2.into_vec()
+    let rec2 = TtfTableRecord { tag: font_tag(107, 101, 114, 110), checksum: 0u32, offset: 0u32, length: k2_vec.len().to_u32() }
+    let subs2 = font_parse_kern_refs(k2_vec.view_of(), rec2)
+    assert subs2.len() == 1u64
+    assert subs2[0].n_pairs == np2
+    assert subs2[0].sorted
+    assert font_lookup_kern_raw(k2_vec.view_of(), subs2.view_of(), (1u32 << 16) | 3u32) == -5i16
+    assert font_lookup_kern_raw(k2_vec.view_of(), subs2.view_of(), (10921u32 << 16) | 3u32) == -25i16
+}

@@ -259,8 +259,8 @@ def _normalize_weight(weight: int | str | None) -> int:
     return max(100, min(900, int(round(float(s)))))
 
 
-def _normalize_italic(italic: bool | str | None) -> int:
-    if isinstance(italic, bool):
+def _normalize_italic(italic: bool | int | str | None) -> int:
+    if isinstance(italic, (bool, int)):
         return 1 if italic else 0
     if isinstance(italic, str):
         return 1 if italic.strip().lower() in ("italic", "oblique") else 0
@@ -594,13 +594,18 @@ class Engine:
         ptr = int(self._funcs["blood_alloc"](self._store, n, 16)) & 0xFFFFFFFF
         if ptr == 0:
             raise BloodPdfError(f"Wasm blood_alloc({n}) failed for measurements")
+        copy_trapped = False
         try:
             copied = int(self._funcs["bloodpdf_copy_measurements"](self._store, handle, ptr, n))
             if copied < 0:
                 raise BloodPdfError(f"bloodpdf_copy_measurements failed ({copied})", code=copied)
             rows = json.loads(bytes(self._memory.read(self._store, ptr, ptr + copied)))
+        except (wasmtime.Trap, wasmtime.WasmtimeError):
+            copy_trapped = True
+            raise
         finally:
-            self._funcs["blood_free"](self._store, ptr, n)
+            if not copy_trapped:
+                self._funcs["blood_free"](self._store, ptr, n)
         return [
             ElementMeasurement(
                 value=row["value"],
@@ -955,6 +960,18 @@ class Engine:
                     raise BloodPdfError("bloodpdf_create() failed for scoped render")
 
                 if per_call_fonts and fonts is not None:
+                    per_call_families = {
+                        f["family"].strip().lower()
+                        for f in fonts
+                        if isinstance(f.get("family"), str) and f["family"].strip()
+                    }
+                    # Register unrelated persistent fonts first so per-call fonts cannot
+                    # hijack generic (`sans-serif`/`serif`/`monospace`) or default fallback.
+                    for fam, ttf_bytes, w, it in self._registered_fonts:
+                        if fam.strip().lower() not in per_call_families:
+                            self._register_font_on_handle(
+                                handle, fam, ttf_bytes, weight=w, italic=bool(it)
+                            )
                     for f in fonts:
                         self._register_font_on_handle(
                             handle,
@@ -963,9 +980,13 @@ class Engine:
                             weight=f.get("weight", 400),
                             italic=f.get("style", f.get("italic", False)),
                         )
-                    # After the per-call fonts, which win when both have the same family.
+                    # Register remaining persistent fonts after per-call fonts so per-call
+                    # overrides win on same-family ties while keeping other weights/styles.
                     for fam, ttf_bytes, w, it in self._registered_fonts:
-                        self._register_font_on_handle(handle, fam, ttf_bytes, weight=w, italic=it)
+                        if fam.strip().lower() in per_call_families:
+                            self._register_font_on_handle(
+                                handle, fam, ttf_bytes, weight=w, italic=bool(it)
+                            )
                     for img_name, img_bytes in self._registered_images:
                         self._register_image_on_handle(handle, img_name, img_bytes)
                     for att in self._registered_attachments:

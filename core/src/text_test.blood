@@ -1165,3 +1165,35 @@ test "test_ghsa2_bidi_fsi_prepass_parity_and_linear_scaling" {
     assert lf.len() == n + 1u64
     assert lf[0] == 0u8
 }
+
+test "test_reg190_bidi_fsi_prepass_resets_on_paragraph_separator" {
+    // UAX #9 X5c: Paragraph Separator B (\n, U+2029) terminates all open isolates,
+    // so an FSI before B must not inherit a strong RTL character from the next paragraph.
+
+    // 1. "\u{2068}123\n\u{05D0}": in LTR base, FSI resolves LTR (even level 2 for "123");
+    //    in RTL base, FSI resolves LTR (level 2) rather than RTL (level 3 -> EN bumped to 4).
+    let p1: Vec<u32> = [0x2068u32, 0x0031u32, 0x0032u32, 0x0033u32, 0x000Au32, 0x05D0u32]
+    let l1_ltr = bidi_resolve_levels(p1.view_of(), false)
+    assert l1_ltr[0] == 0u8 && l1_ltr[1] == 2u8 && l1_ltr[2] == 2u8 && l1_ltr[3] == 2u8
+    assert l1_ltr[4] == 0u8 && l1_ltr[5] == 1u8
+    let l1_rtl = bidi_resolve_levels(p1.view_of(), true)
+    assert l1_rtl[0] == 1u8 && l1_rtl[1] == 2u8 && l1_rtl[2] == 2u8 && l1_rtl[3] == 2u8
+    assert l1_rtl[4] == 1u8 && l1_rtl[5] == 1u8
+
+    // 2. "\u{2068}123!\n\u{05D0}" in LTR base: neutral '!' stays LTR (even level 2),
+    //    not RTL (odd level 1) from the Hebrew letter in the next paragraph.
+    let p2: Vec<u32> = [0x2068u32, 0x0031u32, 0x0032u32, 0x0033u32, 0x0021u32, 0x000Au32, 0x05D0u32]
+    let l2 = bidi_resolve_levels(p2.view_of(), false)
+    assert l2[0] == 0u8 && l2[1] == 2u8 && l2[2] == 2u8 && l2[3] == 2u8 && l2[4] == 2u8
+    assert l2[5] == 0u8 && l2[6] == 1u8
+
+    // 3. Nested isolate before \n: "\u{2068}!\u{2066}\n\u{05D0}" must clear entire iso_st on B.
+    let p3: Vec<u32> = [0x2068u32, 0x0021u32, 0x2066u32, 0x000Au32, 0x05D0u32]
+    let l3 = bidi_resolve_levels(p3.view_of(), false)
+    assert l3[0] == 0u8 && l3[1] == 2u8 && l3[3] == 0u8 && l3[4] == 1u8
+
+    // 4. U+2029 Paragraph Separator also resets open FSI.
+    let p4: Vec<u32> = [0x2068u32, 0x0021u32, 0x2029u32, 0x05D0u32]
+    let l4 = bidi_resolve_levels(p4.view_of(), false)
+    assert l4[0] == 0u8 && l4[1] == 2u8 && l4[2] == 0u8 && l4[3] == 1u8
+}

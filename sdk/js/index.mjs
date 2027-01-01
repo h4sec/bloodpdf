@@ -1063,12 +1063,20 @@ export class BloodPdfEngine {
     if (len === 0) return [];
     const ptr = this._e.blood_alloc(len, 16) >>> 0;
     if (ptr === 0) throw new BloodPdfError(`Wasm blood_alloc(${len}) failed for measurements`);
+    let copyTrapped = false;
     try {
       const n = Number(this._e.bloodpdf_copy_measurements(handle, ptr, len));
       if (n < 0) throw new BloodPdfError(`bloodpdf_copy_measurements failed (${n})`, { code: n });
       return JSON.parse(textDecoder.decode(new Uint8Array(this._e.memory.buffer, ptr, n)));
+    } catch (err) {
+      if (err instanceof WebAssembly.RuntimeError) {
+        copyTrapped = true;
+      }
+      throw err;
     } finally {
-      this._e.blood_free(ptr, len);
+      if (!copyTrapped) {
+        this._e.blood_free(ptr, len);
+      }
     }
   }
 
@@ -1606,12 +1614,29 @@ export class BloodPdfEngine {
       }
 
       if (perCallFonts) {
+        const perCallFamilies = new Set();
+        for (const f of options.fonts) {
+          if (f && typeof f.family === 'string') {
+            const fam = f.family.trim().toLowerCase();
+            if (fam.length > 0) perCallFamilies.add(fam);
+          }
+        }
+        // Register unrelated persistent fonts first so per-call fonts cannot
+        // hijack generic (`sans-serif`/`serif`/`monospace`) or default fallback.
+        for (const f of this._registeredFonts) {
+          if (!perCallFamilies.has(f.family.trim().toLowerCase())) {
+            this._registerFontOnHandle(handle, f);
+          }
+        }
         for (const f of options.fonts) {
           this._registerFontOnHandle(handle, f, activeFontDecoder);
         }
-        // After the per-call fonts, which win when both have the same family.
+        // Register remaining persistent fonts after per-call fonts so per-call
+        // overrides win on same-family ties while keeping other weights/styles.
         for (const f of this._registeredFonts) {
-          this._registerFontOnHandle(handle, f);
+          if (perCallFamilies.has(f.family.trim().toLowerCase())) {
+            this._registerFontOnHandle(handle, f);
+          }
         }
         for (const img of this._registeredImages) {
           this._registerImageOnHandle(handle, img.name, img.data);
@@ -1689,7 +1714,14 @@ export class BloodPdfEngine {
         }
         measureSlice = this._writeString(measureAttr);
         setMeasure = true;
-        this._e.bloodpdf_set_measure_attr(handle, measureSlice.ptr, measureSlice.len);
+        const setMeasureRc = Number(
+          this._e.bloodpdf_set_measure_attr(handle, measureSlice.ptr, measureSlice.len)
+        );
+        if (setMeasureRc < 0) {
+          throw new BloodPdfError(`bloodpdf_set_measure_attr failed (${setMeasureRc})`, {
+            code: setMeasureRc,
+          });
+        }
       }
 
       let rc;

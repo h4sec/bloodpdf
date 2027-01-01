@@ -4801,3 +4801,238 @@ test "a margin of more than half a page above a painted body stays" {
     let html = "<!DOCTYPE html><style>@page{size:400px 400px;margin:0}html{background:#eee}body{margin:0;background:#fff}</style><body><div style='margin-top:380px;height:30px'></div></body>"
     assert render_html_to_pdf(html, RenderOptions.default()).page_count == 2u32
 }
+
+test "test_reg190_measure_streamed_split_table_row" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("""
+    <!DOCTYPE html><style>
+      @page { size: 400px 200px; margin: 10px; }
+      body { margin: 0; }
+      table { border-spacing: 0; width: 200px; table-layout: fixed; }
+      td { padding: 0; }
+      tr.norm td { height: 20px; }
+      b { display: block; height: 60px; }
+    </style><body data-m="body"><table data-m="tbl"><tbody>
+    """)
+    // 135 rows of 20px = 15 full pages (9 rows x 20px = 180px per page).
+    for _ in 0u64..135u64 {
+        b.push_str("<tr class='norm'><td></td><td></td></tr>")
+    }
+    // Row 135 starts at top of page 16 (y=10px), is 240px tall (splits across pages 16 and 17),
+    // and overflows horizontally to 350px past both the 200px table and 280px body.
+    b.push_str("<tr data-m='row'><td data-m='cell'><div data-m='in'><b data-m='b0' style='width:350px'>a</b><b>a</b><b>a</b><b data-m='b3'>a</b></div></td><td>b</td></tr>")
+    for _ in 0u64..4u64 {
+        b.push_str("<tr class='norm'><td></td><td></td></tr>")
+    }
+    b.push_str("</tbody></table></body>")
+    let html = b.into_str_lossy()
+
+    let plain = render_html_to_pdf(html, RenderOptions.default())
+    let opts = RenderOptions.default()
+    opts.measure_attr = "data-m"
+    let sr = StreamingRenderer.new(opts.clone())
+    sr.push_html_chunk(std.bytes.of_str(html).view_of())
+    assert sr.active
+    let got = render_html_to_pdf(html, opts)
+    assert got.pdf_bytes == plain.pdf_bytes
+
+    // Document order: body, tbl, row, cell, in, b0, b3
+    assert got.measurements.len() == 7u64
+    let m_body = got.measurements[0]
+    let m_tbl = got.measurements[1]
+    let m_row = got.measurements[2]
+    let m_cell = got.measurements[3]
+    let m_in = got.measurements[4]
+    let m_b0 = got.measurements[5]
+    let m_b3 = got.measurements[6]
+
+    assert m_body.value == "body" && m_body.page == 1u32 && m_body.rect.w == 380.0 && m_body.rect.h == 3020.0 && m_body.scroll_w == 380.0 && m_body.scroll_h == 3020.0
+    assert m_tbl.value == "tbl" && m_tbl.page == 1u32 && m_tbl.rect.w == 200.0 && m_tbl.rect.h == 3020.0 && m_tbl.client_w == 200.0 && m_tbl.client_h == 3020.0 && m_tbl.scroll_w == 350.0 && m_tbl.scroll_h == 3020.0
+    assert m_row.value == "row" && m_row.page == 16u32 && m_row.rect.x == 10.0 && m_row.rect.y == 10.0 && m_row.rect.w == 200.0 && m_row.rect.h == 240.0 && m_row.client_w == 200.0 && m_row.client_h == 240.0 && m_row.scroll_w == 350.0 && m_row.scroll_h == 240.0
+    assert m_cell.value == "cell" && m_cell.page == 16u32 && m_cell.rect.x == 10.0 && m_cell.rect.y == 10.0 && m_cell.rect.w == 100.0 && m_cell.rect.h == 240.0 && m_cell.client_w == 100.0 && m_cell.client_h == 240.0 && m_cell.scroll_w == 350.0 && m_cell.scroll_h == 240.0
+    assert m_in.value == "in" && m_in.page == 16u32 && m_in.rect.x == 10.0 && m_in.rect.y == 10.0 && m_in.rect.w == 100.0 && m_in.rect.h == 240.0 && m_in.scroll_w == 350.0 && m_in.scroll_h == 240.0
+    assert m_b0.value == "b0" && m_b0.page == 16u32 && m_b0.rect.x == 10.0 && m_b0.rect.y == 10.0 && m_b0.rect.w == 350.0 && m_b0.rect.h == 60.0
+    assert m_b3.value == "b3" && m_b3.page == 17u32 && m_b3.rect.x == 10.0 && m_b3.rect.y == 10.0 && m_b3.rect.h == 60.0
+
+    // Cross-check parity against non-streaming measure_layout.
+    let dom = parse_html(html)
+    let (sh, vw, vh, cw, ch) = parse_and_resolve_sheets(dom.styles.view_of(), opts)
+    let styled = compute_styles(dom, sh, vw, vh)
+    let (fonts, imgs) = (FontRegistry.new(), ImageCache.new())
+    let measured = MeasuredBoxes.of(dom, opts.measure_attr)
+    let out = layout_document_with_pages_and_cache(move dom, move styled, mut fonts, mut imgs, cw, ch, vw, vh, sh, opts)
+    let ref_m = measure_layout(move out, move measured, sh, opts, mut fonts)
+    assert measurements_to_json(got.measurements.view_of()) == measurements_to_json(ref_m.view_of())
+}
+
+test "test_reg190_streamed_table_page_limit_preserves_last_page" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("""
+    <!doctype html><html><head><style>
+      @page { size: 200px 120px; margin: 10px; }
+      body { margin: 0; font-family: Helvetica; font-size: 6pt; line-height: 1; }
+      table { border-spacing: 0; border: 1px solid #000; }
+      thead th { height: 16px; padding: 0; }
+      tfoot td { height: 16px; padding: 0; }
+      tbody td { height: 60px; padding: 0; }
+    </style></head><body>
+    """)
+    // Page content height is exactly 100px (75pt).
+    // 12 x 80000px + 39500px = 999500px -> 9995 pages before the streamed table.
+    for _ in 0u64..12u64 {
+        b.push_str("<div style='height:80000px'></div>")
+    }
+    b.push_str("<div style='height:39500px'></div>")
+    b.push_str("<table><caption style='caption-side:bottom'>BOT-CAP</caption>")
+    b.push_str("<thead><tr><th>HDR-MARK</th></tr></thead>")
+    b.push_str("<tfoot><tr><td>FTR-MARK</td></tr></tfoot><tbody>")
+    for i in 0u64..140u64 {
+        b.push_str("<tr><td>R-")
+        b.push_u64(i)
+        b.push_str("-END</td></tr>")
+    }
+    b.push_str("</tbody></table></body></html>")
+    let raw = std.bytes.Bytes.into_vec(move b)
+
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let (pdf, pc, _, init_len) = eng_reg180_stream_pdf(raw.view_of(), move opts)
+    assert init_len > 0u64
+    assert pc == 10000u32
+    let v = pdf.view_of()
+    // Table spans pages 9996..10000 (rows 0..4), hitting MAX_DOC_PAGES on row 5.
+    assert engine_test_bytes_contains_ascii(v, "R-0-END")
+    assert engine_test_bytes_contains_ascii(v, "R-4-END")
+    // Row 5 and bottom caption must NOT overpaint page 10000.
+    assert !engine_test_bytes_contains_ascii(v, "R-5-END")
+    assert !engine_test_bytes_contains_ascii(v, "BOT-CAP")
+    // Repeated header and footer must appear once per table page (5), never duplicated on page 10000.
+    assert engine_test_count_ascii(v, "HDR-MARK") == 5u32
+    assert engine_test_count_ascii(v, "FTR-MARK") == 5u32
+}
+
+test "test_reg190_measure_streamed_scale_pct_height" {
+    // Paper content area: 360px x 260px. At scale=0.5, scaled layout viewport is 720px x 520px.
+    // 1. Streamed blocks: body height: 50% must resolve against scaled 520px -> 260px (not unscaled 130px).
+    let b_blk = std.bytes.Bytes.new()
+    b_blk.push_str("<!DOCTYPE html><style>@page{size:400px 300px;margin:20px}html,body{margin:0}body{height:50%}div{height:2px}</style><body data-m='body'>")
+    for _ in 0u64..140u64 {
+        b_blk.push_str("<div></div>")
+    }
+    b_blk.push_str("</body>")
+    let html_blk = b_blk.into_str_lossy()
+
+    let opts = RenderOptions.default()
+    opts.scale = 0.5
+    opts.measure_attr = "data-m"
+    let sr_blk = StreamingRenderer.new(opts.clone())
+    sr_blk.push_html_chunk(std.bytes.of_str(html_blk).view_of())
+    assert sr_blk.active
+    let got_blk = render_html_to_pdf(html_blk, opts)
+    assert got_blk.measurements.len() == 1u64
+    assert got_blk.measurements[0].rect.w == 720.0
+    assert got_blk.measurements[0].rect.h == 260.0
+    assert got_blk.measurements[0].client_h == 260.0
+    assert got_blk.measurements[0].scroll_h == 280.0
+
+    let dom1 = parse_html(html_blk)
+    let (sh1, vw1, vh1, cw1, ch1) = parse_and_resolve_sheets(dom1.styles.view_of(), opts)
+    let st1 = compute_styles(dom1, sh1, vw1, vh1)
+    let (f1, im1) = (FontRegistry.new(), ImageCache.new())
+    let ms1 = MeasuredBoxes.of(dom1, opts.measure_attr)
+    let out1 = layout_document_with_pages_and_cache(move dom1, move st1, mut f1, mut im1, cw1, ch1, vw1, vh1, sh1, opts)
+    let ref_blk = measure_layout(move out1, move ms1, sh1, opts, mut f1)
+    assert measurements_to_json(got_blk.measurements.view_of()) == measurements_to_json(ref_blk.view_of())
+
+    // 2. Streamed table inside percentage-height body & wrapper: scaled avail_h propagates down grow_open_boxes.
+    let b_tbl = std.bytes.Bytes.new()
+    b_tbl.push_str("<!DOCTYPE html><style>@page{size:400px 300px;margin:20px}html,body{margin:0}body{height:100%}main{min-height:50%}table{border-spacing:0}td{padding:0;height:1px}</style><body data-m='body'><main data-m='main'><table data-m='tbl'><tbody>")
+    for _ in 0u64..140u64 {
+        b_tbl.push_str("<tr><td></td></tr>")
+    }
+    b_tbl.push_str("</tbody></table></main></body>")
+    let html_tbl = b_tbl.into_str_lossy()
+
+    let sr_tbl = StreamingRenderer.new(opts.clone())
+    sr_tbl.push_html_chunk(std.bytes.of_str(html_tbl).view_of())
+    assert sr_tbl.active
+    let got_tbl = render_html_to_pdf(html_tbl, opts)
+    assert got_tbl.measurements.len() == 3u64
+    assert got_tbl.measurements[0].value == "body" && got_tbl.measurements[0].rect.h == 520.0
+    assert got_tbl.measurements[1].value == "main" && got_tbl.measurements[1].rect.h == 260.0
+    assert got_tbl.measurements[2].value == "tbl" && got_tbl.measurements[2].rect.h == 140.0
+
+    let dom2 = parse_html(html_tbl)
+    let (sh2, vw2, vh2, cw2, ch2) = parse_and_resolve_sheets(dom2.styles.view_of(), opts)
+    let st2 = compute_styles(dom2, sh2, vw2, vh2)
+    let (f2, im2) = (FontRegistry.new(), ImageCache.new())
+    let ms2 = MeasuredBoxes.of(dom2, opts.measure_attr)
+    let out2 = layout_document_with_pages_and_cache(move dom2, move st2, mut f2, mut im2, cw2, ch2, vw2, vh2, sh2, opts)
+    let ref_tbl = measure_layout(move out2, move ms2, sh2, opts, mut f2)
+    assert measurements_to_json(got_tbl.measurements.view_of()) == measurements_to_json(ref_tbl.view_of())
+}
+
+test "test_reg190_measure_streamed_table_rescaled_on_page2" {
+    let rb = std.bytes.Bytes.new()
+    rb.push_str("<tr data-m='r0'><td></td><td></td></tr>")
+    for _ in 1u64..140u64 {
+        rb.push_str("<tr><td></td><td></td></tr>")
+    }
+    let rows = rb.into_str_lossy()
+
+    // 1. Page 1 narrower (260px content) -> table overflows onto Page 2 (460px content) via advance_page.
+    let html_wider = """
+    <!DOCTYPE html><style>
+      @page :first { size: 300px 200px; margin: 20px; }
+      @page { size: 500px 200px; margin: 20px; }
+      body { margin: 0; }
+      table { border-spacing: 0; width: 100%; }
+      td { padding: 0; height: 20px; }
+    </style><body><div style="height:150px"></div><table data-m="t"><tbody>$rows</tbody></table></body>
+    """
+    let plain_w = render_html_to_pdf(html_wider, RenderOptions.default())
+    let opts = RenderOptions.default()
+    opts.measure_attr = "data-m"
+    let sr_w = StreamingRenderer.new(opts.clone())
+    sr_w.push_html_chunk(std.bytes.of_str(html_wider).view_of())
+    assert sr_w.active
+    let got_w = render_html_to_pdf(html_wider, opts)
+    assert got_w.pdf_bytes == plain_w.pdf_bytes
+    assert got_w.measurements.len() == 2u64
+    assert got_w.measurements[0].value == "t"
+    assert got_w.measurements[0].page == 2u32
+    assert got_w.measurements[0].rect.w == 460.0
+    assert got_w.measurements[0].client_w == 460.0
+    assert got_w.measurements[0].scroll_w == 460.0
+    assert got_w.measurements[0].rect.h == 2800.0
+    assert got_w.measurements[1].value == "r0"
+    assert got_w.measurements[1].page == 2u32
+    assert got_w.measurements[1].rect.w == 460.0
+
+    // 2. Page 1 wider (460px content) -> table forced onto Page 2 (260px content) via break-before: page.
+    let html_narrower = """
+    <!DOCTYPE html><style>
+      @page :first { size: 500px 200px; margin: 20px; }
+      @page { size: 300px 200px; margin: 20px; }
+      body { margin: 0; }
+      table { border-spacing: 0; width: 100%; break-before: page; }
+      td { padding: 0; height: 20px; }
+    </style><body><div style="height:20px"></div><table data-m="t"><tbody>$rows</tbody></table></body>
+    """
+    let plain_n = render_html_to_pdf(html_narrower, RenderOptions.default())
+    let sr_n = StreamingRenderer.new(opts.clone())
+    sr_n.push_html_chunk(std.bytes.of_str(html_narrower).view_of())
+    assert sr_n.active
+    let got_n = render_html_to_pdf(html_narrower, opts)
+    assert got_n.pdf_bytes == plain_n.pdf_bytes
+    assert got_n.measurements.len() == 2u64
+    assert got_n.measurements[0].value == "t"
+    assert got_n.measurements[0].page == 2u32
+    assert got_n.measurements[0].rect.w == 260.0
+    assert got_n.measurements[0].client_w == 260.0
+    assert got_n.measurements[0].scroll_w == 260.0
+    assert got_n.measurements[0].rect.h == 2800.0
+    assert got_n.measurements[1].value == "r0"
+    assert got_n.measurements[1].page == 2u32
+    assert got_n.measurements[1].rect.w == 260.0
+}

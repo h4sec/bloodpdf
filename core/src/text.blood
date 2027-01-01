@@ -1276,6 +1276,8 @@ pub fn bidi_resolve_levels(cps: [u32], base_rtl: bool) -> Vec<u8> {
                     if !iso_st.is_empty() {
                         iso_st.truncate(iso_st.len() - 1)
                     }
+                } else if c == 21u8 {
+                    iso_st.truncate(0)
                 } else if c == 1u8 || c == 2u8 || c == 3u8 {
                     if !iso_st.is_empty() {
                         let top_i = iso_st[iso_st.len() - 1].to_u64()

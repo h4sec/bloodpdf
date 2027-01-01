@@ -824,6 +824,57 @@ async function main() {
     }
   });
 
+  await test('Engine lifecycle: unrelated options.fonts does not hijack sans-serif/default fallback while same-family overrides (#160)', async () => {
+    const engine = await createEngine(rawWasmBytes);
+    try {
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'IBM Plex Sans', weight: 400, style: 'italic', data: plexSansItalic });
+      engine.registerFont({ family: 'Shared', weight: 400, style: 'normal', data: plexSansRegular });
+      engine.registerFont({ family: 'Shared', weight: 700, style: 'normal', data: plexSansBold });
+
+      const perCall = [
+        // Proportional (non-mono) unrelated per-call font must not hijack `sans-serif` or default fallback
+        { family: 'CustomBadge', weight: 400, style: 'normal', data: plexSansItalic },
+        { family: 'Shared', weight: 400, style: 'normal', data: plexMonoRegular },
+      ];
+      const fontsInHtml = (html, fonts) => {
+        const pdf = latin1.decode(engine.render(html, { fonts, compress: false }));
+        return [...new Set(pdf.match(/IBMPlex(?:Sans(?:-Bold|-Italic)?|Mono)/g) || [])];
+      };
+
+      // Unrelated per-call font must NOT hijack generic `sans-serif` or unstyled default body text
+      assert.deepEqual(
+        fontsInHtml('<p style="font-family:sans-serif">Generic sans</p>', perCall),
+        ['IBMPlexSans']
+      );
+      assert.deepEqual(fontsInHtml('<p>Default body</p>', perCall), ['IBMPlexSans']);
+
+      // Persistent italic variant remains italic when per-call options.fonts is passed
+      const italicFonts = fontsInHtml(
+        '<p style="font-family:\'IBM Plex Sans\',sans-serif">Regular <em>Italic</em></p>',
+        perCall
+      );
+      assert.ok(italicFonts.includes('IBMPlexSans-Italic'), `expected IBMPlexSans-Italic, got ${italicFonts}`);
+      assert.ok(!italicFonts.includes('IBMPlexMono'), `unexpected IBMPlexMono in ${italicFonts}`);
+
+      // Explicit per-call font still works, same-family normal overrides, and persistent bold remains usable
+      assert.deepEqual(
+        fontsInHtml('<p style="font-family:\'CustomBadge\'">Badge</p>', perCall),
+        ['IBMPlexSans-Italic']
+      );
+      assert.deepEqual(
+        fontsInHtml('<p style="font-family:\'Shared\'">Override</p>', perCall),
+        ['IBMPlexMono']
+      );
+      assert.deepEqual(
+        fontsInHtml('<p style="font-family:\'Shared\';font-weight:700">Bold</p>', perCall),
+        ['IBMPlexSans-Bold']
+      );
+    } finally {
+      engine.dispose();
+    }
+  });
+
   await test('Engine lifecycle: dispose() is idempotent and blocks all subsequent operations', async () => {
     const engine = await createEngine(rawWasmBytes);
     engine.dispose();

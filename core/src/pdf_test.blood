@@ -2736,3 +2736,46 @@ test "compute_blur_grid honors pixel cap for huge sigma and box bounds" {
     let (_, _, _, _, inf_w, inf_h, _, _) = compute_blur_grid(id, 0.0, 0.0, 100.0, 100.0, huge * huge)
     assert inf_w == 0u64 && inf_h == 0u64
 }
+
+test "test_reg190_wavy_text_decoration_huge_finite_coords" {
+    let doc = PdfDocument {
+        meta: DocumentMeta.default()
+        pages: [PageDisplayList {
+            width: 595.0
+            height: 842.0
+            commands: [
+                // Huge finite start_x / end_x would overflow i64 in floor(start_x / half_wl).to_i64()
+                // and burn 4096 off-screen curves.
+                DrawCommand.DrawTextDecoration {
+                    x1: 1.0e20, y1: 50.0, x2: 2.0e20, y2: 50.0
+                    color: Color.black(), width: 1.0, style: TextDecorationStyle.Wavy
+                }
+                // Negative huge finite start_x
+                DrawCommand.DrawTextDecoration {
+                    x1: -1.0e20, y1: 60.0, x2: 100.0, y2: 60.0
+                    color: Color.black(), width: 1.0, style: TextDecorationStyle.Wavy
+                }
+                // Huge finite width overflows width * 3.666667 to +Inf
+                DrawCommand.DrawTextDecoration {
+                    x1: 0.0, y1: 70.0, x2: 100.0, y2: 70.0
+                    color: Color.black(), width: 1.0e308, style: TextDecorationStyle.Wavy
+                }
+            ]
+            links: []
+        }]
+        fonts: []
+        images: []
+        outlines: []
+        compress: false
+    }
+    let pdf = write_pdf(doc)?
+    let _ = verify_all_xref_offsets(pdf.view_of())
+    assert engine_test_count_ascii(pdf.view_of(), " c\n") == 0u32
+    assert engine_test_count_ascii(pdf.view_of(), " re W n\n") == 0u32
+    assert engine_test_count_ascii(pdf.view_of(), " m\n") == 0u32
+    assert !bytes_contains_ascii(pdf.view_of(), "NaN")
+    assert !bytes_contains_ascii(pdf.view_of(), "nan")
+    assert !bytes_contains_ascii(pdf.view_of(), "inf")
+    assert !bytes_contains_ascii(pdf.view_of(), "Infinity")
+    assert pdf.len() < 4096u64
+}

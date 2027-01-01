@@ -8868,3 +8868,278 @@ test "layout min-content width includes text-indent on the first line like Chrom
     let lo = lt_run_layout(html, 400.0, 600.0)
     assert lt_approx(lt_must_id(lo, "a").rect.w, lt_must_id(lo, "b").rect.w + 16.0, 0.2)
 }
+
+test "test_reg190_lazy_table_rescale_width_no_nan_when_laid_eq_min" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><style>body { margin: 0; font: 10pt Helvetica; } table { width: 100%; border-collapse: collapse; } td { padding: 0; }</style></head><body><table><tbody>")
+    for _ in 0..130 {
+        buf.push_str("<tr><td>Alpha</td><td>Beta</td></tr>")
+    }
+    buf.push_str("</tbody></table></body></html>")
+    let html = std.text.from_utf8_lossy(buf.view_of())
+    let fonts = FontRegistry.new()
+    let lo = lt_reg180_run_streaming_layout(html, 200.0, 400.0, mut fonts)
+    if std.mem.take(mut lo.lazy_ctx) is .Some(lazy) {
+        // Force laid_w == min_w with IEEE-754 values where 49.1 * 98.2 / 98.2 < 49.1 by 1 ULP.
+        lazy.sections[0].table_is_pct_w = true
+        lazy.sections[0].base_avail_w = 200.0
+        lazy.sections[0].col_edges_w = 0.0
+        lazy.sections[0].laid_col_w = [49.1, 49.1]
+        lazy.sections[0].min_col_w = [49.1, 49.1]
+        lazy.sections[0].col_w = [40.0, 40.0]
+        lazy.sections[0].table_w = 80.0
+        let delta = lazy_table_rescale_width(mut lazy, 0u64, 150.0)
+        assert !std.f64.is_nan(delta) && !std.f64.is_infinite(delta)
+        assert !std.f64.is_nan(lazy.sections[0].col_w[0]) && !std.f64.is_nan(lazy.sections[0].col_w[1])
+        assert lt_approx(lazy.sections[0].col_w[0], 49.1, 0.01)
+        assert lt_approx(lazy.sections[0].col_w[1], 49.1, 0.01)
+        // Also verify growing when laid_w == min_w does not divide by zero.
+        let grow_delta = lazy_table_rescale_width(mut lazy, 0u64, 250.0)
+        assert !std.f64.is_nan(grow_delta) && !std.f64.is_infinite(grow_delta)
+        assert !std.f64.is_nan(lazy.sections[0].col_w[0]) && lazy.sections[0].col_w[0] > 49.1
+    } else {
+        assert false
+    }
+}
+
+test "test_reg190_lazy_table_non_streaming_last_batch_true" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("<html><head><style>body { margin: 0; font: 10pt/12pt Helvetica; } table { width: 200pt; border-spacing: 0; } td { padding: 0; height: 20pt; } tr.last { break-after: avoid; }</style></head><body><table><tbody>")
+    for _ in 0..129 {
+        buf.push_str("<tr><td>Row</td></tr>")
+    }
+    buf.push_str("<tr class=\"last\"><td>Final</td></tr></tbody></table></body></html>")
+    let html = std.text.from_utf8_lossy(buf.view_of())
+    let fonts = FontRegistry.new()
+    let lo = lt_reg180_run_streaming_layout(html, 400.0, 600.0, mut fonts)
+    if std.mem.take(mut lo.lazy_ctx) is .Some(lazy) {
+        // Non-streaming lazy section has all rows loaded: last_batch must be true.
+        assert lazy.sections[0].last_batch
+        // 5 rows (125..129) = 100pt fit inside 105pt budget; break-after: avoid on the final
+        // row must NOT reserve room for a non-existent next batch row and push it off the page.
+        let rows = layout_lazy_table_rows_for_page(
+            mut lazy, 0u64, 125u64, 105.0, 0.0, 0.0, 200.0, false,
+            mut lo.style_pool, mut lo.edge_pool, mut lo.run_pool, mut lo.extras, mut lo.images, mut fonts,
+        )
+        assert rows.len() == 5u64
+        assert lt_approx(lazy.sections[0].tied_h, 0.0, 0.01)
+        // Multi-batch streaming batch 0 preparation explicitly flips last_batch to false.
+        let _ = lazy_table_prepare_streaming_batch0(mut lazy, 0u64, lo.style_pool)
+        assert !lazy.sections[0].last_batch
+    } else {
+        assert false
+    }
+}
+
+test "test_reg190_html_top_chrome_does_not_collapse_with_body_child" {
+    let opts = RenderOptions.default()
+    opts.measure_attr = "data-m"
+    let cases = [
+        ("html{padding-top:20px}body{margin:0}p{margin-top:30px;height:10px}", 50.0f64),
+        ("html{border-top:10px solid #000}body{margin:0}p{margin-top:20px;height:10px}", 30.0f64),
+        ("html{margin-top:15px}body{margin:10px 0 0}p{margin-top:25px;height:10px}", 40.0f64),
+    ]
+    for (css, want_y) in cases {
+        let html = "<!DOCTYPE html><html><head><style>@page{size:400px 400px;margin:0}$css</style></head><body><p data-m=\"p\">x</p></body></html>"
+        let got = render_html_to_pdf(html, opts).measurements
+        assert got.len() == 1u64
+        assert lt_approx(got[0].rect.y, want_y, 0.2)
+    }
+}
+
+test "test_reg190_body_overflow_clip_collapses_top_margin" {
+    let opts = RenderOptions.default()
+    opts.measure_attr = "data-m"
+    for ov in ["overflow:clip", "overflow-x:clip"] {
+        let html = "<!DOCTYPE html><style>@page{size:400px 400px;margin:0}body{$ov;margin:20px 0 0}p{margin-top:20px;height:10px}</style><body><p data-m=\"p\">x</p></body>"
+        let got = render_html_to_pdf(html, opts).measurements
+        assert got.len() == 1u64
+        // overflow: clip does not establish a BFC; <body> and <p> collapse to 20px (not 40px).
+        assert lt_approx(got[0].rect.y, 20.0, 0.2)
+    }
+}
+
+test "test_reg190_text_indent_intrinsic_edge_cases" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 10pt/12pt Helvetica, sans-serif; }
+      .mc { width: min-content; }
+      .xc { width: max-content; }
+      .bf::before { content: "hello"; }
+    </style></head><body>
+      <div id="nowrap_0" class="mc" style="white-space: nowrap">one two</div>
+      <div id="nowrap_i" class="mc" style="white-space: nowrap; text-indent: 30pt">one two</div>
+      <div id="pre_0" class="mc" style="white-space: pre">aa bb&#10;cccc</div>
+      <div id="pre_i" class="mc" style="white-space: pre; text-indent: 30pt">aa bb&#10;cccc</div>
+      <div id="ib_0" class="mc"><span style="display: inline-block; width: 40pt; height: 10pt"></span></div>
+      <div id="ib_i" class="mc" style="text-indent: 30pt"><span style="display: inline-block; width: 40pt; height: 10pt"></span></div>
+      <div id="svg_0" class="mc"><svg width="40" height="10"></svg></div>
+      <div id="svg_i" class="mc" style="text-indent: 30pt"><svg width="40" height="10"></svg></div>
+      <div id="bf_0" class="mc bf"></div>
+      <div id="bf_i" class="mc bf" style="text-indent: 30pt"></div>
+      <div id="empty_sp_i" class="mc" style="text-indent: 30pt"><span></span>hello</div>
+      <div id="lead_sp_0" class="mc"><span> hello</span></div>
+      <div id="lead_sp_i" class="mc" style="text-indent: 30pt"><span> hello</span></div>
+      <div id="hang_0" class="mc">hello<br>world</div>
+      <div id="hang_br" class="mc" style="text-indent: 30pt hanging">hello<br>world</div>
+      <div id="hang_1l" class="mc" style="text-indent: 30pt hanging">hello world</div>
+      <div id="each_br" class="mc" style="text-indent: 30pt each-line">a<br>longword</div>
+      <div id="each_hang" class="mc" style="text-indent: 30pt hanging each-line">a<br>longword</div>
+      <div id="neg_mc" class="mc" style="text-indent: -10pt">superlongword hi</div>
+      <div id="neg_xc" class="xc" style="text-indent: -10pt">superlongword hi</div>
+      <div id="neg_clamp_mc" class="mc" style="text-indent: -200pt">hi</div>
+      <div id="neg_clamp_xc" class="xc" style="text-indent: -200pt">hi</div>
+      <div id="base_lw" class="mc">longword</div>
+      <div id="base_slw" class="mc">superlongword</div>
+      <div id="base_slw_hi" class="xc">superlongword hi</div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 600.0)
+    // a. nowrap, pre, atomic inline-block/svg, ::before
+    assert lt_approx(lt_must_id(lo, "nowrap_i").rect.w, lt_must_id(lo, "nowrap_0").rect.w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "pre_i").rect.w, lt_must_id(lo, "pre_0").rect.w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "ib_i").rect.w, lt_must_id(lo, "ib_0").rect.w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "svg_i").rect.w, lt_must_id(lo, "svg_0").rect.w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "bf_i").rect.w, lt_must_id(lo, "bf_0").rect.w + 30.0, 0.2)
+    // b. empty <span></span> does not consume text-indent
+    assert lt_approx(lt_must_id(lo, "empty_sp_i").rect.w, lt_must_id(lo, "bf_0").rect.w + 30.0, 0.2)
+    // c. hanging & each-line
+    let hang0_w = lt_must_id(lo, "hang_0").rect.w
+    let lw_w = lt_must_id(lo, "base_lw").rect.w
+    assert lt_approx(lt_must_id(lo, "hang_br").rect.w, hang0_w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "hang_1l").rect.w, hang0_w, 0.2)
+    assert lt_approx(lt_must_id(lo, "each_br").rect.w, lw_w + 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "each_hang").rect.w, lw_w, 0.2)
+    // d. leading whitespace inside child <span> collapses at start of block first line
+    assert lt_approx(lt_must_id(lo, "lead_sp_i").rect.w, lt_must_id(lo, "lead_sp_0").rect.w + 30.0, 0.2)
+    // e. negative text-indent reduces first-line width and clamps at 0
+    assert lt_approx(lt_must_id(lo, "neg_mc").rect.w, lt_must_id(lo, "base_slw").rect.w - 10.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "neg_xc").rect.w, lt_must_id(lo, "base_slw_hi").rect.w - 10.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "neg_clamp_mc").rect.w, 0.0, 0.01)
+    assert lt_approx(lt_must_id(lo, "neg_clamp_xc").rect.w, 0.0, 0.01)
+}
+
+test "test_reg190_ellipsis_preserves_word_spacing_unstyled_span_and_link" {
+    // Std14 (Helvetica): width 45pt fits "aa aa" + ellipsis at word-spacing:0, not at 20pt.
+    let box_css = "width: 45pt; font: 10pt Helvetica; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+    let html_s14 = """
+    <html><body style="margin: 0">
+      <div id="base" style="$box_css">aa aa aa aa</div>
+      <div id="sp" style="$box_css"><span style="word-spacing: 20pt">aa aa aa aa</span></div>
+      <div id="lnk" style="$box_css; word-spacing: 20pt"><a href="https://example.com" style="text-decoration: none">aa aa aa aa</a></div>
+    </body></html>
+    """
+    let lo_s14 = lt_run_layout(html_s14, 400.0, 400.0)
+    assert lt_join_text(lt_must_id(lo_s14, "base"), lo_s14).starts_with("aa aa")
+    let sp_txt = lt_join_text(lt_must_id(lo_s14, "sp"), lo_s14)
+    let lnk_txt = lt_join_text(lt_must_id(lo_s14, "lnk"), lo_s14)
+    assert sp_txt.contains("aa") && !sp_txt.contains("aa aa") && sp_txt.contains("\u{2026}")
+    assert lnk_txt.contains("aa") && !lnk_txt.contains("aa aa") && lnk_txt.contains("\u{2026}")
+
+    // TrueType (synthetic TTF): word-spacing is baked into kerns (run.word_spacing == 0).
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf(FontInput {
+            family: "Test", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let ell_str = ellipsis_glyph_str(reg, fid)
+    let ell_w = reg.measure_text(fid, ell_str, 10.0, 0.0)
+    let two_w = reg.measure_text(fid, "AA AA", 10.0, 0.0)
+    let bw = ell_w + two_w + 2.0
+    let n_ell = reg.shape_run(fid, ell_str, 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0).gids.len()
+    let ttf_box = "width: ${bw}pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis"
+    let dom = parse_html("""
+    <div id="base" style="$ttf_box">AA AA AA AA</div>
+    <div id="sp" style="$ttf_box"><span style="word-spacing: 20pt">AA AA AA AA</span></div>
+    <div id="lnk" style="$ttf_box; word-spacing: 20pt"><a href="https://example.com" style="text-decoration: none">AA AA AA AA</a></div>
+    """)
+    let sheet = parse_stylesheet("body { margin: 0 } div { font: 10pt Test }")
+    let styled = compute_styles(dom, sheet, 400.0, 400.0)
+    let lo_ttf = layout_document(move dom, move styled, mut reg, 400.0, 400.0, 400.0, 400.0)
+    assert lt_ell_glyphs(lt_must_id(lo_ttf, "base"), lo_ttf) >= n_ell + 5u64
+    assert lt_ell_glyphs(lt_must_id(lo_ttf, "sp"), lo_ttf) <= n_ell + 3u64
+    assert lt_ell_glyphs(lt_must_id(lo_ttf, "lnk"), lo_ttf) <= n_ell + 3u64
+}
+
+test "test_reg190_ellipsis_negative_kerning_does_not_overflow_box" {
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf(FontInput {
+            family: "Test", weight: 400, style: FontStyle.Normal, data: font_test_build_synthetic_ttf()
+        })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let ell_str = ellipsis_glyph_str(reg, fid)
+    let ell_w = reg.measure_text(fid, ell_str, 10.0, 0.0)
+    let a_plain = reg.measure_text(fid, "A", 10.0, 0.0)
+    let kern_av = reg.measure_pair_adjust(fid, 65u32, 86u32, 10.0, false)
+    assert kern_av < -0.5
+    // Container fits "A" (with its negative AV kern) + ellipsis, but NOT unkerned "A" + ellipsis.
+    let bw = ell_w + a_plain + kern_av + 0.2
+    let dom = parse_html("""
+    <div id="k" style="width: ${bw}pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">AVAV AVAV</div>
+    """)
+    let sheet = parse_stylesheet("body { margin: 0 } div { font: 10pt Test }")
+    let styled = compute_styles(dom, sheet, 400.0, 400.0)
+    let lo = layout_document(move dom, move styled, mut reg, 400.0, 400.0, 400.0, 400.0)
+    let kb = lt_must_id(lo, "k")
+    let n_ell = reg.shape_run(fid, ell_str, 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0).gids.len()
+    assert lt_ell_glyphs(kb, lo) == n_ell + 1u64
+    let runs: Vec<TextRun> = []
+    lt_reg180_collect_box_runs(kb, lo.run_pool, mut runs)
+    assert runs.len() >= 2u64
+    let ell_run = runs[runs.len() - 1u64]
+    assert ell_run.x + ell_run.width <= kb.rect.x + kb.rect.w + 0.05
+}
+
+test "test_reg190_undo_layout_restores_clamped_lines" {
+    let html = """
+    <!DOCTYPE html><style>
+      @page { size: 400px 400px; margin: 0; }
+      body { margin: 0; font: 12px/16px Helvetica, sans-serif; }
+      .clamp {
+        width: 80px;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 1;
+        overflow: hidden;
+        position: relative;
+      }
+      .abs { position: absolute; top: 0; left: 0; width: 10px; height: 10px; }
+    </style><body>
+      <div class="clamp" data-m="plain">one two three four five six seven eight nine ten</div>
+      <div class="clamp" data-m="with_abs">one two three four five six seven eight nine ten<div class="abs"></div></div>
+    </body>
+    """
+    let opts = RenderOptions.default()
+    opts.measure_attr = "data-m"
+    let got = render_html_to_pdf(html, opts).measurements
+    assert got.len() == 2u64
+    assert got[0].scroll_h > got[0].client_h
+    // Probing inline height for the block-level abspos child must not double-count clamped lines.
+    assert lt_approx(got[1].scroll_h, got[0].scroll_h, 0.5)
+}
+
+test "test_reg190_baseline_rowspan_clamped_to_remaining_rows" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 10pt/12pt Helvetica, sans-serif; }
+      table { border-spacing: 0; }
+      td { padding: 0; vertical-align: baseline; }
+    </style></head><body>
+      <table><tr id="r1">
+        <td rowspan="1">one<br>two<br>three</td>
+        <td style="font-size: 28pt; line-height: 30pt">Big</td>
+      </tr></table>
+      <table><tr id="r3">
+        <td rowspan="3">one<br>two<br>three</td>
+        <td style="font-size: 28pt; line-height: 30pt">Big</td>
+      </tr></table>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let h1 = lt_must_id(lo, "r1").rect.h
+    let h3 = lt_must_id(lo, "r3").rect.h
+    assert h1 > 40.0
+    assert lt_approx(h3, h1, 0.2)
+}
