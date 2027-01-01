@@ -34,8 +34,8 @@ pub struct LazyTableSection {
     reported_rows: u64 = 0u64
     // Rows below this index may have lost their cells, so they can't be laid out again
     dropped_rows: u64 = 0u64
-    // The counters before each row that was laid out
-    row_counters: Vec<Vec<CounterEntry>> = []
+    // The rows that count and can still be laid out again, with the counters before them
+    row_counters: Vec<(u64, Vec<CounterEntry>)> = []
     // Height of the rows after the laid out ones that `break-*: avoid` ties to the last of them
     tied_h: f64 = 0.0
     // No rows follow those that are loaded
@@ -27224,8 +27224,8 @@ pub fn lazy_table_has_rows_from(lazy: LazyTableContext, sec_idx: u64, ri: u64) -
     ri >= lazy.sections[sec_idx].dropped_rows
 }
 
-// The boxes and notes that rows leave for the page they are on, to drop them if the rows are laid out again.
-@derive(Copy)
+// The counters, and how many boxes and notes rows have left for the page they are on, to go back to if rows are laid
+// out again.
 pub struct LateMark {
     fixed: u64 = 0u64
     abs: u64 = 0u64
@@ -27234,6 +27234,7 @@ pub struct LateMark {
     fn_id_base: u32 = 0u32
     run_id_base: u32 = 0u32
     footnote_counter: u32 = 0u32
+    counters: Vec<CounterEntry> = []
 }
 
 pub fn lazy_late_mark(lazy: LazyTableContext) -> LateMark {
@@ -27241,6 +27242,7 @@ pub fn lazy_late_mark(lazy: LazyTableContext) -> LateMark {
         fixed: lazy.late_fixed.len(), abs: lazy.late_icb_abs.len()
         footnotes: lazy.late_footnotes.len(), running_elements: lazy.late_running_elements.len()
         fn_id_base: lazy.fn_id_base, run_id_base: lazy.run_id_base, footnote_counter: lazy.footnote_counter
+        counters: lazy.counters.clone()
     }
 }
 
@@ -27258,6 +27260,7 @@ pub fn lazy_drop_late(mut lazy: LazyTableContext, mark: LateMark) -> () {
     lazy.fn_id_base = mark.fn_id_base
     lazy.run_id_base = mark.run_id_base
     lazy.footnote_counter = mark.footnote_counter
+    lazy.counters = mark.counters.clone()
 }
 
 pub fn lazy_table_tied_height(lazy: LazyTableContext, sec_idx: u64) -> f64 {
@@ -27369,6 +27372,7 @@ priv fn layout_one_lazy_row_in_state(
 ) -> LayoutBox {
     ensure_lazy_batch_collapsed_grid(state, mut lazy, sec_idx)
     let warning_mark = state.warnings.len()
+    let before = start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
     let grid_opt = std.mem.take(mut lazy.sections[sec_idx].batch_collapsed_grid)
     let row = layout_table_single_row_placed(
         mut state,
@@ -27408,6 +27412,7 @@ priv fn layout_one_lazy_row_in_state(
         lazy.sections[sec_idx].has_col_bg_or_bdr,
     )
     lazy.sections[sec_idx].batch_collapsed_grid = move grid_opt
+    end_lazy_row(mut state, mut lazy.sections[sec_idx], ri, move before)
     attach_lazy_row_col_bgs(mut state, mut row, lazy.sections[sec_idx].col_bg_layers.view_of())
     // Rows are visited in order, but a page break can force the same row to be laid out again.
     if ri < lazy.sections[sec_idx].reported_rows {
@@ -27474,6 +27479,7 @@ priv fn layout_lazy_rowspan_group_in_state(
             row_cells_list.push([])
             continue
         }
+        let before = start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
         let (cells_out, cur_rh) = layout_table_row_cells(
             mut state, mut fonts, rows_all, ri, col_x, col_w, pre_cw, col_collapsed, col_bgs, anon_pool, table_sid,
             spacing_h, is_collapse, is_rtl, true,
@@ -27481,6 +27487,7 @@ priv fn layout_lazy_rowspan_group_in_state(
             tbl_bt, tbl_bb, tbl_bl, tbl_br, avail_h, href, mut lazy.cell_style_cache,
             grid_opt, ri, rec_spans,
         )
+        end_lazy_row(mut state, mut lazy.sections[sec_idx], ri, move before)
         row_h[li] = cur_rh
         if tr.node_id != DOM_NONE {
             let tr_st = state.styled.pool.styles[state.styled.node_style_id(tr.node_id).to_u64()]
@@ -27634,13 +27641,47 @@ priv fn counters_to_keep(counters: [CounterEntry]) -> Vec<CounterEntry> {
     kept
 }
 
-// Takes the counters back to where they were if the row was laid out before.
-priv fn start_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u64) {
-    if ri < sec.row_counters.len() {
-        state.counters = sec.row_counters[ri].clone()
-        sec.row_counters.truncate(ri + 1u64)
+// Takes the counters back to where they were if the row was laid out before, and counts its resets. Returns the
+// counters before the row.
+priv fn start_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u64) -> Vec<CounterEntry> {
+    let at = sec.row_counters.len()
+    while at > 0u64 && sec.row_counters[at - 1u64].0 >= ri { at -= 1u64 }
+    if at < sec.row_counters.len() {
+        state.counters = sec.row_counters[at].1.clone()
+        sec.row_counters.truncate(at)
     }
-    while sec.row_counters.len() <= ri { sec.row_counters.push(counters_to_keep(state.counters.view_of())) }
+    let before = counters_to_keep(state.counters.view_of())
+    state.counter_depth = 1u32
+    let st = state.styled.pool.styles[state.styled.node_style_id(sec.rows[ri].node_id).to_u64()]
+    if !st.counter_reset.is_empty() { counters_apply_ops(mut state, st.counter_reset.view_of(), [], [], 1u32) }
+    before
+}
+
+// Ends the counters that the row or its cells reset. Those that cells only raise go on in the next row.
+priv fn end_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u64, move before: Vec<CounterEntry>) {
+    state.counter_depth = 0u32
+    if before.is_empty() && state.counters.is_empty() { return }
+    let kept: Vec<CounterEntry> = []
+    for c in state.counters {
+        let ends = false
+        if c.scope_depth > 0u32 {
+            ends = node_resets(state, sec.rows[ri].node_id, c.name)
+            for cell in sec.rows[ri].cells { ends = ends || (!cell.is_anon && node_resets(state, cell.node_id, c.name)) }
+        }
+        if !ends { kept.push(CounterEntry { name: c.name.clone(), value: c.value, scope_depth: 0u32 }) }
+    }
+    state.counters = move kept
+    let gone: u64 = 0u64
+    while gone < sec.row_counters.len() && sec.row_counters[gone].0 < sec.dropped_rows { gone += 1u64 }
+    if gone > 0u64 { sec.row_counters = sec.row_counters[gone..sec.row_counters.len()].to_vec() }
+    sec.row_counters.push((ri, move before))
+}
+
+priv fn node_resets(state: LayoutState, node_id: u32, name: str) -> bool {
+    for op in state.styled.pool.styles[state.styled.node_style_id(node_id).to_u64()].counter_reset {
+        if op.name == name { return true }
+    }
+    false
 }
 
 // Lay out a page-worth of lazy table rows in ONE LayoutState unpack/repack (40x fewer swaps!).
@@ -27689,7 +27730,6 @@ pub fn layout_lazy_table_rows_for_page(
         if ri > start_ri && need_bb {
             break
         }
-        start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
         let first = ri == start_ri
         let mark = mark_item_layout(state)
         let tied = !first && (prev_ba == BreakValue.Avoid || brk_before == BreakValue.Avoid)
@@ -27789,7 +27829,6 @@ pub fn layout_lazy_table_row(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 1u32,
     )
     state.counters = lazy.counters.clone()
-    start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
     let row_box = layout_one_lazy_row_in_state(mut state, mut lazy, sec_idx, ri, mut fonts)
     lazy.counters = counters_to_keep(state.counters.view_of())
     if ri >= 2u64 && !lazy.sections[sec_idx].has_rich_collapse {
@@ -28521,6 +28560,7 @@ pub fn lazy_table_layout_groups(
         )
         push_box(mut boxes, move b)
     }
+    lazy.counters = counters_to_keep(state.counters.view_of())
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
     )

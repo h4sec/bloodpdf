@@ -4112,6 +4112,27 @@ test "counters go on through the rows of a streamed table and what follows it" {
     }
 }
 
+test "counters in a streamed table end with the row that resets them and go on through footers" {
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let rows = ""
+    for _ in 0..130 { rows.push("<tr><td>A</td></tr>") }
+    let row = "<tr><td class=c>A</td><td class=c>A</td></tr>"
+    let span = "<tr><td class=c rowspan=2>A</td><td class=c>A</td></tr><tr><td class=c>A</td></tr>"
+    let end = "<p class=c>A</p>"
+    // The rows after the long group, what comes after them, and how often 1, 2, 3 and 4 are counted
+    for (css, group, tail, counts) in [
+        ("tr{counter-reset:n}", "$row$row", "</table>", [2u32, 2u32, 0u32, 0u32]),
+        ("td:first-child{counter-reset:n}", "$row", "</table>$end$end", [2u32, 2u32, 0u32, 0u32]),
+        ("tfoot td{counter-reset:n}tfoot td::after{content:'.'}", "$row", "<tfoot><tr><td>A</td></tr></tfoot></table>$end$end", [2u32, 2u32, 0u32, 0u32]),
+        ("", "$row", "<tfoot><tr><td class=c>A</td></tr></tfoot></table>$end", [1u32, 1u32, 1u32, 1u32]),
+        ("@page:left{margin-right:60pt}.g tr{break-after:page}", span, "</table>$end", [1u32, 1u32, 1u32, 1u32]),
+    ] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}.c{counter-increment:n}.c::before{content:'N' counter(n) '-'}$css</style></head><body><table><tbody>$rows</tbody><tbody class=g>$group</tbody>$tail</body></html>", opts)
+        for i in 0u64..4u64 { assert engine_test_count_ascii(res.pdf_bytes.view_of(), "N${i + 1u64}-") == counts[i] }
+    }
+}
+
 test "what follows a streamed table is placed as after a short one if the pages differ" {
     let words: [str] = ["LOOSE", "PARA", "TAIL"]
     // With 40 rows more, the last one is two pages later.

@@ -16782,7 +16782,7 @@ pub fn StreamingPaginatorSession.begin_with_registries(
     if sess.p.pages[sess.p.cur_page.to_u64()].content_w != old_cw {
         sess.p.drop_first_rows(mut first_rows, late_mark, sec_idx)
     }
-    sess.stream_loaded_rows_from(move first_rows, late_mark, mut fonts, mut images)
+    sess.stream_loaded_rows_from(move first_rows, move late_mark, mut fonts, mut images)
     swap_registered_images(mut sess.p, mut ext_images)
     .Some(move sess)
 }
@@ -17357,13 +17357,12 @@ priv fn StreamingPaginatorSession.stream_loaded_rows_from(
     mut sess: StreamingPaginatorSession,
     // Rows that are laid out already
     move first_rows: Vec<LayoutBox>,
-    first_mark: LateMark,
+    move late_mark: LateMark,
     mut fonts: FontRegistry,
     mut images: Vec<DecodedImage>,
 ) -> () {
     let n_rows = if sess.p.lazy_ctx is .Some(lazy) { lazy_table_row_count(lazy, sess.sec_idx) } else { 0u64 }
     let ri: u64 = 0u64
-    let late_mark = first_mark
     // Boxes from outside these rows
     if first_rows.is_empty() { let _ = sess_flush_late_positioned(mut sess, mut fonts, images.view_of()) }
     while ri < n_rows && !sess.p.page_limit_hit {
