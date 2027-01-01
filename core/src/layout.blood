@@ -34,6 +34,8 @@ pub struct LazyTableSection {
     reported_rows: u64 = 0u64
     // Rows below this index may have lost their cells, so they can't be laid out again
     dropped_rows: u64 = 0u64
+    // The counters before each row that was laid out
+    row_counters: Vec<Vec<CounterEntry>> = []
     // Height of the rows after the laid out ones that `break-*: avoid` ties to the last of them
     tied_h: f64 = 0.0
     // No rows follow those that are loaded
@@ -132,6 +134,8 @@ pub struct LazyTableContext {
     pub fn_id_base: u32 = 0u32
     pub run_id_base: u32 = 0u32
     pub footnote_counter: u32 = 0u32
+    // After the last row that was laid out
+    counters: Vec<CounterEntry> = []
     pub footnote_w_inset: f64 = 0.0
     pub late_footnotes: Vec<FootnoteBoxEntry> = []
     pub late_running_elements: Vec<RunningElementEntry> = []
@@ -27623,6 +27627,22 @@ pub fn is_forced_break(b: BreakValue) -> bool {
         || b == BreakValue.Recto || b == BreakValue.Verso
 }
 
+// Footnotes are counted on their own.
+priv fn counters_to_keep(counters: [CounterEntry]) -> Vec<CounterEntry> {
+    let kept: Vec<CounterEntry> = []
+    for c in counters { if c.name != "footnote" { kept.push(c.clone()) } }
+    kept
+}
+
+// Takes the counters back to where they were if the row was laid out before.
+priv fn start_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u64) {
+    if ri < sec.row_counters.len() {
+        state.counters = sec.row_counters[ri].clone()
+        sec.row_counters.truncate(ri + 1u64)
+    }
+    while sec.row_counters.len() <= ri { sec.row_counters.push(counters_to_keep(state.counters.view_of())) }
+}
+
 // Lay out a page-worth of lazy table rows in ONE LayoutState unpack/repack (40x fewer swaps!).
 // Rows that `break-*: avoid` ties to one that does not fit are left to the next page with it.
 pub fn layout_lazy_table_rows_for_page(
@@ -27648,6 +27668,7 @@ pub fn layout_lazy_table_rows_for_page(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 1u32,
     )
+    state.counters = lazy.counters.clone()
     let out: Vec<LayoutBox> = Vec.with_capacity<LayoutBox>(48u64)
     let acc_h = 0.0
     let ri = start_ri
@@ -27668,6 +27689,7 @@ pub fn layout_lazy_table_rows_for_page(
         if ri > start_ri && need_bb {
             break
         }
+        start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
         let first = ri == start_ri
         let mark = mark_item_layout(state)
         let tied = !first && (prev_ba == BreakValue.Avoid || brk_before == BreakValue.Avoid)
@@ -27745,6 +27767,7 @@ pub fn layout_lazy_table_rows_for_page(
         undo_layout(mut state, mark)
     }
     lazy.sections[sec_idx].tied_h = tied_h
+    lazy.counters = counters_to_keep(state.counters.view_of())
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
     )
@@ -27765,7 +27788,10 @@ pub fn layout_lazy_table_row(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 1u32,
     )
+    state.counters = lazy.counters.clone()
+    start_lazy_row(mut state, mut lazy.sections[sec_idx], ri)
     let row_box = layout_one_lazy_row_in_state(mut state, mut lazy, sec_idx, ri, mut fonts)
+    lazy.counters = counters_to_keep(state.counters.view_of())
     if ri >= 2u64 && !lazy.sections[sec_idx].has_rich_collapse {
         lazy.sections[sec_idx].rows[ri - 2u64].cells = []
         lazy.sections[sec_idx].dropped_rows = ri - 1u64
@@ -28071,6 +28097,7 @@ pub fn lazy_table_load_streaming_batch(
         lazy.sections[sec_idx].batch_collapsed_grid = .None
         lazy.sections[sec_idx].reported_rows = 0u64
         lazy.sections[sec_idx].dropped_rows = 0u64
+        lazy.sections[sec_idx].row_counters = []
         lazy.sections[sec_idx].last_batch = batch != RowBatch.Part
     }
     lazy.dom = move dom
@@ -28447,6 +28474,7 @@ pub fn lazy_table_layout_groups(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
+    state.counters = lazy.counters.clone()
     for g in groups {
         let tr_ids: Vec<u32> = []
         let tr = state.dom.first_child(g.node_id)
@@ -28518,6 +28546,7 @@ pub fn lazy_layout_tail_levels(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
+    state.counters = lazy.counters.clone()
     let cur_anchor = state.dom.node_parent(tbody_id) ?? DOM_NONE
     let lvl: u64 = 0u64
     let level_boxes: Vec<LayoutBox> = []

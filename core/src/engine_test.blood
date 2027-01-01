@@ -4100,6 +4100,18 @@ test "text between the blocks of a long document is kept on its line" {
     }
 }
 
+test "counters go on through the rows of a streamed table and what follows it" {
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let rows = ""
+    for _ in 0..150 { rows.push("<tr><td>A</td></tr>") }
+    // Rows are laid out again on the next page if the pages differ in width.
+    for css in ["", "@page:left{margin-right:60pt}", "tbody{break-inside:avoid}"] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}$css td,p{counter-increment:n}td::before,p::before{content:'N' counter(n) '-'}</style></head><body><table><tbody>$rows</tbody><tbody><tr><td>A</td></tr><tr><td>A</td></tr></tbody><tbody><tr><td>A</td></tr></tbody></table><p>A</p></body></html>", opts)
+        for n in 1..155 { assert engine_test_count_ascii(res.pdf_bytes.view_of(), "N$n-") == 1u32 }
+    }
+}
+
 test "what follows a streamed table is placed as after a short one if the pages differ" {
     let words: [str] = ["LOOSE", "PARA", "TAIL"]
     // With 40 rows more, the last one is two pages later.
@@ -4148,6 +4160,8 @@ test "what follows a streamed table is placed as after a short one if the pages 
         ("padding:0 10.5pt 0 9.5pt", "<p style='height:20pt'></p>", "120", "340.5"), ("padding:0 10.5pt 0 9.5pt", "<p>A</p>", "120", "340.5"),
         ("padding:0 10.5pt 0 9.5pt", "<div style='padding:0 15pt'><p>A</p></div>", "90", "310.5"),
         ("width:120pt", "<p>A</p>", "120", "120"), ("width:50%", "<p>A</p>", "70.5", "180.75"),
+        // As wide as the table, but not on a wider page
+        ("width:fit-content", "<p>A</p>", "19.5", "120"),
     ] {
         for (page_w, width) in [("180", narrow.clone()), ("400", wide.clone())] {
             let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page own{size:${page_w}pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}main{$css}table{border-spacing:0}td,p{margin:0;padding:0}p{page:own;background:#eee;overflow:hidden}</style></head><body><main><table>${engine_test_rows(130u64)}</table>$end</main></body></html>", opts)

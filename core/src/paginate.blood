@@ -17995,11 +17995,23 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
     let lvl: u64 = 0u64
     let n_wrap = sess.open_wrappers.len()
     while !sess.open_wrappers.is_empty() {
+        let by_content = false
+        for o in sess.open_wrappers {
+            let st = sess.p.style_pool.styles[o.box_shell.style_id.to_u64()]
+            by_content = by_content || st.width.is_intrinsic() || st.min_width.is_intrinsic()
+        }
         let wf_opt: Option<OpenWrapperFrame> = try { .Some(sess.open_wrappers.pop()?) } catch { std.NotFound { .. } => .None }
         let .Some(wf) = move wf_opt else { break }
         let place_x = wf.x_offset + wf.content_x_off
         sess.p.rooms = []
         for (w, rooms) in sess.tail_rooms { sess.p.rooms.push((w, rooms[sess.open_wrappers.len()])) }
+        if by_content {
+            // What comes after the table can be wider than it, so on wider pages its width follows that of the page.
+            let widest = sess.p.rooms[0]
+            sess.p.rooms.truncate(sess.p.rooms.len() - 1u64)
+            for room in sess.p.rooms { if room.0 > widest.0 { widest = room } }
+            sess.p.rooms.push((widest.0 + 75.0, widest.1 + 75.0))
+        }
         if lvl < trailing_levels.len() {
             let eof_trails = std.mem.take(mut trailing_levels[lvl])
             // Content that is parsed after the table is laid out on its own, from the wrapper's content edge.
