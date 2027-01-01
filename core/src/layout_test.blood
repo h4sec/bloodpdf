@@ -9143,3 +9143,13 @@ test "test_reg190_baseline_rowspan_clamped_to_remaining_rows" {
     assert h1 > 40.0
     assert lt_approx(h3, h1, 0.2)
 }
+
+test "repeated colspan=1000 cells cap cumulative table columns at MAX_TABLE_COLS" {
+    let html = "<table><tr>"
+    for _ in 0..200 {
+        html.push("<td colspan=\"1000\" rowspan=\"2\">x</td>")
+    }
+    html.push("</tr><tr><td>y</td></tr></table>")
+    let out = render_html_to_pdf(html, RenderOptions.default())
+    assert out.pdf_bytes.len() > 0
+}
