@@ -4232,6 +4232,15 @@ priv fn adjust_auto_width_box(mut b: LayoutBox, dw: f64, style_pool: StylePool, 
         return
     }
     let new_w = f64_max(0.0, b.rect.w + dw)
+    if dw > 0.0 && st.max_width.resolve_opt(0.0) is .Some(max_w) && st.max_width.resolve_opt(1.0) is .Some(max_w_1) {
+        if max_w_1 > max_w {
+            new_w = b.rect.w + dw * f64_min(1.0, max_w_1 - max_w)
+        } else {
+            let e = edge_pool.edges[b.edges_id.to_u64()]
+            let edges_w = e.padding.left + e.padding.right + e.border.left + e.border.right
+            new_w = f64_min(new_w, f64_max(b.rect.w, to_content_w(st, max_w, e.padding, e.border) + edges_w))
+        }
+    }
     let actual_dw = new_w - b.rect.w
     b.rect.w = new_w
     if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < extras.len() {
@@ -4240,7 +4249,6 @@ priv fn adjust_auto_width_box(mut b: LayoutBox, dw: f64, style_pool: StylePool, 
             extras[b.extra_id.to_u64()].content_rect_override = .Some(ncr)
         }
     }
-    let _ = edge_pool
     for ci in 0..b.children.len() {
         adjust_auto_width_box(mut b.children[ci], actual_dw, style_pool, edge_pool, mut extras, depth + 1u32)
     }

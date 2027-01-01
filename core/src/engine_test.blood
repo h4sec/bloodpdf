@@ -3957,6 +3957,7 @@ test "cells with boxes side by side far down a streamed table widen their column
         ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
         ("#a\\ b{display:flex}", "<div id='a b'><ul><li>CALIFORNIA</li></ul><ul><li>LOUISIANA</li></ul></div>"),
         (".a\\=b{column-width:20pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
+        (".a i{display:none}", "CALIFORNIA<br class='i'><i><br></i>LOUISIANA"),
         ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
     ] {
         let style = "table{width:60pt}td{white-space:nowrap}$css"
@@ -3994,7 +3995,7 @@ test "what follows a streamed table is placed as after a short one if the pages 
     opts.compress = false
     for (css, width) in [
         ("", "260.25"), ("main{width:100%}", "260.25"), ("main{width:50%}", "130.5"),
-        ("main{width:160pt}", "159.75"), ("body{width:100%;max-width:160pt}", "159.75"),
+        ("main{width:160pt}", "159.75"), ("p{max-width:150pt;padding:0 5pt}main::after{max-width:160pt}", "159.75"), ("body{width:100%;max-width:160pt}", "159.75"),
     ] {
         for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee;break-before:page}", "<p>A</p>")] {
             // The first page is narrower, or every other one before the last.

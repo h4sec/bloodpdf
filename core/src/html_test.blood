@@ -1302,6 +1302,13 @@ test "test_reg180_blocks_after_batch_last_child" {
     assert res2.page_count == 2u32
 }
 
+test "the scan for wide cells keeps text in wide characters" {
+    let p = StreamingHtmlParser.new()
+    p.feed_owned_str("<tr><td>ssssssssssss</td></tr><tr><td>中文中文中文中文中文</td></tr></tbody></table>")
+    let cols = p.scan_remaining_tbody_col_tokens(Map.new())
+    assert cols[0].1.contains("中文中文中文中文中文") && cols[0].1.contains("ssssssssssss")
+}
+
 test "test_streamed_colspan_attr_boundaries" {
     let p = StreamingHtmlParser.new()
     let html = "<tr><td data-colspan=\"2\">colzero000</td><td mycolspan=\"3\">colone111</td></tr><tr><td COLSPAN=\"2\">skipspan2</td><td>coltwo222</td></tr><tr><td data-x=\"colspan=5\" colspan=\"3\">skipspan3</td><td>colthree333</td></tr><tr><td colspan=\"2\">unclosedspan<td>unclosed2</td><td colspan=\"2\" colspan=\"4\">dupfirst</td><td>unclosed5</td></tr><tr><td colspan=\"100\">hugespan</td><td>afterhuge</td></tr></tbody></table>"

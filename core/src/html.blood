@@ -2492,6 +2492,12 @@ priv fn LongTexts.note(mut t: LongTexts, text: view str, lists: u64) -> () {
         // White space collapses.
         if c == 32u32 && last == 32u32 { continue }
         last = c
+        // From here on most characters are as wide as the font is high.
+        if c >= 0x2E80u32 {
+            sizes[1] += 1000u64
+            sizes[2] += 1000u64
+            continue
+        }
         sizes[1] += std14_glyph_width(Standard14Font.Helvetica, c).to_u64()
         sizes[2] += std14_glyph_width(Standard14Font.Helvetica, if c >= 97u32 && c <= 122u32 { c - 32u32 } else { c }).to_u64()
     }
