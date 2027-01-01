@@ -3947,6 +3947,28 @@ test "footnotes after a streamed table count on from its rows" {
         "<table>$note${engine_test_rows(130u64)}$note</table><p>PARA<i class='f'>NOTE</i></p>", ["A", "B"],
     )
     assert found[0].len() == 3u64 && found[1].is_empty()
+    // What is laid out after the rows has their number too, and so does a header that is printed again.
+    let (tail, _) = engine_test_places(
+        ".f{float:footnote}.f::footnote-call,.f::footnote-marker{content:'-'}p::after{content:counter(footnote,upper-alpha)}",
+        "<table>${engine_test_rows(130u64)}$note$note</table><p>PARA<i class='f'>NOTE</i></p>", ["A", "B", "C"],
+    )
+    assert tail[0].is_empty() && tail[1].is_empty() && tail[2].len() == 1u64
+    let (again, _) = engine_test_places(
+        "@page{counter-reset:footnote}table{break-before:page}.f{float:footnote}.f::footnote-call{content:counter(footnote,upper-alpha)}.f::footnote-marker{content:'-'}",
+        "<p>PARA<i class='f'>NOTE</i></p><table><thead>$note</thead>${engine_test_rows(30u64)}</table>", ["A", "B"],
+    )
+    assert again[0].len() == 3u64 && again[1].is_empty()
+}
+
+test "the last row groups of a streamed table fit the page that they are on" {
+    let css = "@page:left{size:150pt 240pt}table{width:100%}td{text-align:right}"
+    // 20 rows fit on a page. The groups come after the last row, or on a new page.
+    for (n, narrow) in [(130u64, false), (140u64, true), (150u64, true), (160u64, false)] {
+        for tag in ["tbody", "tfoot"] {
+            let (found, _) = engine_test_places(css, "<table>${engine_test_rows(n)}<$tag><tr><td>TAIL</td></tr></$tag></table>", ["TAIL"])
+            assert found[0].len() == 1u64 && (found[0][0].0 < 130.0) == narrow
+        }
+    }
 }
 
 test "text between the blocks of a long document is kept on its line" {

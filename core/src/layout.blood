@@ -28366,7 +28366,74 @@ pub fn lazy_table_reload_block_batch(
     lazy.after_styles = move after_styles
 }
 
-// Lays out the row groups after the streamed one. The last rows need to know the border and height of these.
+// The row groups of a long table after the streamed one
+priv fn late_row_groups(state: LayoutState, tbody_id: u32, min_node_id: u32, num_cols: u64) -> Vec<TableSectionInfo> {
+    let groups: Vec<TableSectionInfo> = []
+    if state.dom.node_parent(tbody_id).is_none() { return groups }
+    let sib = state.dom.next_sibling(tbody_id)
+    while sib != DOM_NONE {
+        if sib >= min_node_id && state.dom.nodes[sib.to_u64()].kind == NodeKind.Element {
+            let sid = state.styled.node_style_id(sib)
+            let display = state.styled.pool.styles[sid.to_u64()].display
+            if display != Display.None && (
+                state.dom.node_tag_is(sib, "tfoot") || display == Display.TableFooterGroup
+                || state.dom.node_tag_is(sib, "tbody") || display == Display.TableRowGroup
+            ) {
+                let tr_ids: Vec<u32> = []
+                let rk = state.dom.first_child(sib)
+                while rk != DOM_NONE {
+                    if state.dom.nodes[rk.to_u64()].kind == NodeKind.Element && state.dom.node_tag_is(rk, "tr") {
+                        vpush_u32(mut tr_ids, rk)
+                    }
+                    rk = state.dom.next_sibling(rk)
+                }
+                let nc_tmp = num_cols
+                let rows = collect_table_section_rows(state, tr_ids.view_of(), mut nc_tmp)
+                groups.push(TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(sib), style_id: sid, rows: move rows })
+            }
+        }
+        sib = state.dom.next_sibling(sib)
+    }
+    groups
+}
+
+// The last rows of a table with collapsed borders need the border of the row group that follows them.
+pub fn lazy_table_note_late_groups(
+    mut lazy: LazyTableContext,
+    sec_idx: u64,
+    tbody_id: u32,
+    min_node_id: u32,
+    mut style_pool: StylePool,
+    mut edge_pool: EdgePool,
+    mut run_pool: TextRunPool,
+    mut extras: Vec<LayoutExtra>,
+    mut images: Vec<DecodedImage>,
+    mut fonts: FontRegistry,
+) -> () {
+    if sec_idx >= lazy.sections.len() || !lazy.sections[sec_idx].is_collapse { return }
+    let state = lazy_ctx_into_layout_state(
+        mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
+    )
+    let num_cols = lazy.sections[sec_idx].col_w.len()
+    let top: Vec<BorderSide> = []
+    for g in late_row_groups(state, tbody_id, min_node_id, num_cols) {
+        if !g.rows.is_empty() && top.is_empty() {
+            top = compute_row_edge_borders(
+                g.rows.view_of(), 0u64, num_cols, state.dom, state.styled.node_style.view_of(), state.styled.pool, false,
+            )
+        }
+    }
+    layout_state_back_to_lazy_ctx(
+        move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
+    )
+    if !top.is_empty() {
+        lazy.sections[sec_idx].has_next_sec = true
+        lazy.sections[sec_idx].next_sec_top = move top
+        lazy.sections[sec_idx].batch_collapsed_grid = .None
+    }
+}
+
+// Lays out the row groups after the streamed one, with the columns of the page that the rows end on.
 pub fn lazy_table_layout_late_groups(
     mut lazy: LazyTableContext,
     sec_idx: u64,
@@ -28379,90 +28446,50 @@ pub fn lazy_table_layout_late_groups(
     mut images: Vec<DecodedImage>,
     mut fonts: FontRegistry,
 ) -> Vec<LayoutBox> {
-    let extra_footers: Vec<LayoutBox> = []
-    let tfoot_top: Vec<BorderSide> = []
-    if sec_idx >= lazy.sections.len() { return extra_footers }
-
+    let boxes: Vec<LayoutBox> = []
+    if sec_idx >= lazy.sections.len() { return boxes }
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
-    let num_cols = lazy.sections[sec_idx].col_w.len()
-    if state.dom.node_parent(tbody_id).is_some() {
-        let sib = state.dom.next_sibling(tbody_id)
-        while sib != DOM_NONE {
-            if sib >= min_node_id && state.dom.nodes[sib.to_u64()].kind == NodeKind.Element {
-                let s_sid = state.styled.node_style_id(sib)
-                let s_st = state.styled.pool.styles[s_sid.to_u64()]
-                if s_st.display != Display.None && (
-                    state.dom.node_tag_is(sib, "tfoot")
-                    || s_st.display == Display.TableFooterGroup
-                    || state.dom.node_tag_is(sib, "tbody")
-                    || s_st.display == Display.TableRowGroup
-                ) {
-                    let tr_ids: Vec<u32> = []
-                    let rk = state.dom.first_child(sib)
-                    while rk != DOM_NONE {
-                        if state.dom.nodes[rk.to_u64()].kind == NodeKind.Element && state.dom.node_tag_is(rk, "tr") {
-                            vpush_u32(mut tr_ids, rk)
-                        }
-                        rk = state.dom.next_sibling(rk)
-                    }
-                    let nc_tmp = num_cols
-                    let frows = collect_table_section_rows(state, tr_ids.view_of(), mut nc_tmp)
-                    if !frows.is_empty() && tfoot_top.is_empty() && lazy.sections[sec_idx].is_collapse {
-                        tfoot_top = compute_row_edge_borders(
-                            frows.view_of(), 0u64, num_cols, state.dom, state.styled.node_style.view_of(), state.styled.pool, false,
-                        )
-                    }
-                    let fsec = TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(sib), style_id: s_sid, rows: move frows }
-                    let empty_b: Vec<BorderSide> = []
-                    let empty_cc_f: Vec<bool> = []
-                    let empty_ap_f: Vec<u32> = []
-                    let empty_rm_f: Vec<RowHeightMeta> = []
-                    let fb = layout_table_section(
-                        mut state, mut fonts, move fsec,
-                        lazy.sections[sec_idx].col_x.view_of(),
-                        lazy.sections[sec_idx].col_w.view_of(),
-                        lazy.sections[sec_idx].col_w.view_of(),
-                        empty_cc_f.view_of(),
-                        lazy.sections[sec_idx].col_bgs.view_of(),
-                        empty_ap_f.view_of(),
-                        empty_rm_f.view_of(),
-                        0u32,
-                        lazy.sections[sec_idx].spacing_h,
-                        lazy.sections[sec_idx].spacing_v,
-                        lazy.sections[sec_idx].is_collapse,
-                        lazy.sections[sec_idx].is_rtl,
-                        false, true, false,
-                        lazy.sections[sec_idx].prev_sec_bot.view_of(),
-                        empty_b.view_of(),
-                        lazy.sections[sec_idx].tbl_bt,
-                        lazy.sections[sec_idx].tbl_bb,
-                        lazy.sections[sec_idx].tbl_bl,
-                        lazy.sections[sec_idx].tbl_br,
-                        lazy.sections[sec_idx].table_w,
-                        lazy.sections[sec_idx].avail_h,
-                        lazy.sections[sec_idx].inherited_href,
-                        .None,
-                        0u64,
-                        false,
-                    )
-                    push_box(mut extra_footers, move fb)
-                }
-            }
-            sib = state.dom.next_sibling(sib)
-        }
+    for g in move late_row_groups(state, tbody_id, min_node_id, lazy.sections[sec_idx].col_w.len()) {
+        let empty_b: Vec<BorderSide> = []
+        let empty_cc_f: Vec<bool> = []
+        let empty_ap_f: Vec<u32> = []
+        let empty_rm_f: Vec<RowHeightMeta> = []
+        let b = layout_table_section(
+            mut state, mut fonts, move g,
+            lazy.sections[sec_idx].col_x.view_of(),
+            lazy.sections[sec_idx].col_w.view_of(),
+            lazy.sections[sec_idx].col_w.view_of(),
+            empty_cc_f.view_of(),
+            lazy.sections[sec_idx].col_bgs.view_of(),
+            empty_ap_f.view_of(),
+            empty_rm_f.view_of(),
+            0u32,
+            lazy.sections[sec_idx].spacing_h,
+            lazy.sections[sec_idx].spacing_v,
+            lazy.sections[sec_idx].is_collapse,
+            lazy.sections[sec_idx].is_rtl,
+            false, true, false,
+            lazy.sections[sec_idx].prev_sec_bot.view_of(),
+            empty_b.view_of(),
+            lazy.sections[sec_idx].tbl_bt,
+            lazy.sections[sec_idx].tbl_bb,
+            lazy.sections[sec_idx].tbl_bl,
+            lazy.sections[sec_idx].tbl_br,
+            lazy.sections[sec_idx].table_w,
+            lazy.sections[sec_idx].avail_h,
+            lazy.sections[sec_idx].inherited_href,
+            .None,
+            0u64,
+            false,
+        )
+        push_box(mut boxes, move b)
     }
-
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
     )
-    if !tfoot_top.is_empty() {
-        lazy.sections[sec_idx].has_next_sec = true
-        lazy.sections[sec_idx].next_sec_top = move tfoot_top
-        lazy.sections[sec_idx].batch_collapsed_grid = .None
-    }
-    extra_footers
+    boxes
 }
 
 // Lays out what follows the table in each box around it up to `body`, from the inside out, with the width of

@@ -9360,17 +9360,16 @@ priv fn emit_table_groups_at(
             mark_repeated_footer_edges(mut g, mut p.extras)
         }
         if record_meta {
-            // The number of a footnote is set on its call when the copy is recorded.
-            let notes: Vec<u32> = []
-            if !p.footnotes.is_empty() { collect_subtree_footnote_ids(groups[i], p.extras.view_of(), mut notes, 0u32) }
-            for id in notes {
-                let n = id.to_u64()
-                if n < p.footnotes.len() && std.mem.take(mut p.footnotes[n]) is .Some(note) {
-                    if copied_run(groups[i], g, note.call_run_idx) is .Some(r) { note.call_run_idx = r }
-                    p.footnotes[n] = .Some(move note)
+            let pg_u = page_idx.to_u64()
+            let first = p.pages[pg_u].footnote_renumbers.len()
+            record_subtree_metadata(mut p, g, page_idx)
+            // The number of a footnote is set on the call in the original, and then also on that in this copy.
+            for ri in first..p.pages[pg_u].footnote_renumbers.len() {
+                if copied_run(groups[i], g, p.pages[pg_u].footnote_renumbers[ri].0) is .Some(r) {
+                    let text = p.pages[pg_u].footnote_renumbers[ri].1.clone()
+                    p.pages[pg_u].footnote_renumbers.push((r, move text))
                 }
             }
-            record_subtree_metadata(mut p, g, page_idx)
         } else {
             // A footer is printed on the first page before its own place is reached.
             if !p.measured.all.is_empty() { record_measured_subtree(mut p, g, page_idx, 0u32) }
@@ -17624,11 +17623,32 @@ pub fn StreamingPaginatorSession.load_batch(
     }
 }
 
-// Lays out the row groups after the streamed one, before the last rows are placed.
-pub fn StreamingPaginatorSession.layout_late_groups(
+// The next footnote that is laid out has the number after the ones that are placed.
+priv fn StreamingPaginatorSession.sync_footnote_counter(mut sess: StreamingPaginatorSession) -> () {
+    if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+        lazy.footnote_counter = sess.p.running_footnote_num
+        sess.p.lazy_ctx = .Some(move lazy)
+    }
+}
+
+// Before the last rows: gives them the border of the row group that follows the streamed one.
+pub fn StreamingPaginatorSession.note_late_groups(
+    mut sess: StreamingPaginatorSession, tbody_id: u32, min_node_id: u32, mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
+) -> () {
+    if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+        lazy_table_note_late_groups(
+            mut lazy, sess.sec_idx, tbody_id, min_node_id,
+            mut sess.p.style_pool, mut sess.p.edge_pool, mut sess.p.run_pool, mut sess.p.extras, mut images, mut fonts,
+        )
+        sess.p.lazy_ctx = .Some(move lazy)
+    }
+}
+
+priv fn StreamingPaginatorSession.layout_late_groups(
     mut sess: StreamingPaginatorSession, tbody_id: u32, min_node_id: u32, mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
 ) -> Vec<LayoutBox> {
     let groups: Vec<LayoutBox> = []
+    sess.sync_footnote_counter()
     if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
         groups = lazy_table_layout_late_groups(
             mut lazy, sess.sec_idx, tbody_id, min_node_id,
@@ -17640,7 +17660,41 @@ pub fn StreamingPaginatorSession.layout_late_groups(
     groups
 }
 
-// Lays out what follows the table, once the last rows are placed: its page is only known then. The boxes are
+// All rows are placed: lays out the row groups after the streamed one, and places them and the footers.
+pub fn StreamingPaginatorSession.place_table_end(
+    mut sess: StreamingPaginatorSession, tbody_id: u32, min_node_id: u32, mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
+) -> () {
+    let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
+    let groups = sess.layout_late_groups(tbody_id, min_node_id, mut images, mut fonts)
+    let h = sess.tfoot_h
+    for g in groups { h += g.rect.h }
+    let has_any = !groups.is_empty() || !sess.footers.is_empty()
+    if has_any && !sess.p.page_limit_hit && h > sess.p.remaining_h() + FIT_SLACK && !sess.p.page_is_empty {
+        let table_w = sess.table.rect.w
+        let _ = sess_advance_table_page(mut sess, BreakValue.Auto, false, .None, mut fonts, images.view_of())
+        if !groups.is_empty() && sess.table.rect.w != table_w {
+            if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+                lazy_drop_late(mut lazy, late_mark)
+                sess.p.lazy_ctx = .Some(move lazy)
+            }
+            groups = sess.layout_late_groups(tbody_id, min_node_id, mut images, mut fonts)
+        }
+    }
+    sess_measure_table_end(mut sess, groups.view_of(), fonts)
+    for g in move groups {
+        if sess.row_dx != 0.0 {
+            shift_box_tree_pools(mut g, sess.row_dx, 0.0, mut sess.p.run_pool, mut sess.p.extras)
+        }
+        sess.tfoot_h = sess.tfoot_h + g.rect.h
+        sess.footers.push(move g)
+    }
+    let _ = sess_flush_late_positioned(mut sess, mut fonts, images.view_of())
+    if !sess.p.page_limit_hit {
+        emit_table_group_list(mut sess.p, sess.footers.view_of(), sess.root_x, sess.spacing_v, true)
+    }
+}
+
+// Lays out what follows the table, once its end is placed: its page is only known then. The boxes are
 // for the boxes around the table, from the inside out.
 pub fn StreamingPaginatorSession.layout_eof_tail(
     mut sess: StreamingPaginatorSession,
@@ -17657,6 +17711,7 @@ pub fn StreamingPaginatorSession.layout_eof_tail(
     for w in page_ws { sess.tail_page_w = f64_min(sess.tail_page_w, w) }
     page_ws.push(sess.p.laid_page_w)
     for w in page_ws { sess.tail_rooms.push((w, sess.p.wrapper_widths(sess.open_wrappers.view_of(), w))) }
+    sess.sync_footnote_counter()
     let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
     let tail = sess.layout_tail(tbody_id, min_node_id, content_w, content_h, mut images, mut fonts)
     let has_late = sess.p.lazy_ctx is .Some(lazy) && lazy_has_late(lazy, late_mark)
@@ -17752,8 +17807,8 @@ priv fn StreamingPaginatorSession.layout_tail(
     }
 }
 
-// Keeps the end-of-file tail (extra <tfoot> rows and the <body> content after the table) alive. A page break
-// in the table rewinds the pools to table_run_mark, so the mark has to be above what layout_eof_tail allocated.
+// Keeps the late row groups and what follows the table alive. A page break
+// in the table rewinds the pools to table_run_mark, so the mark has to be above what these allocated.
 pub fn StreamingPaginatorSession.protect_eof_tail(mut sess: StreamingPaginatorSession) -> () {
     sess_keep_pools(mut sess)
 }
@@ -17779,27 +17834,10 @@ priv fn report_streamed_image_warnings(sess: StreamingPaginatorSession, mut warn
 
 pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
     mut sess: StreamingPaginatorSession,
-    move extra_footers: Vec<LayoutBox>,
     move trailing_levels: Vec<Vec<LayoutBox>>,
     mut fonts: FontRegistry,
     mut images: Vec<DecodedImage>,
 ) -> () {
-    sess_measure_table_end(mut sess, extra_footers.view_of(), fonts)
-    for ef in move extra_footers {
-        if sess.row_dx != 0.0 {
-            shift_box_tree_pools(mut ef, sess.row_dx, 0.0, mut sess.p.run_pool, mut sess.p.extras)
-        }
-        sess.tfoot_h = sess.tfoot_h + ef.rect.h
-        sess.footers.push(move ef)
-    }
-    if !sess.p.page_limit_hit && !sess.footers.is_empty() {
-        if sess.tfoot_h > sess.p.remaining_h() + FIT_SLACK && !sess.p.page_is_empty {
-            let _ = sess_advance_table_page(mut sess, BreakValue.Auto, false, .None, mut fonts, images.view_of())
-        }
-        if !sess.p.page_limit_hit {
-            emit_table_group_list(mut sess.p, sess.footers.view_of(), sess.root_x, sess.spacing_v, true)
-        }
-    }
     if sess.p.style_pool.styles[sess.table.style_id.to_u64()].clone_decoration {
         sess.p.reserved_bottom = sess.p.reserved_bottom - sess.table_bot_inset
     }
@@ -17875,17 +17913,6 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
     while !sess.growing.is_empty() { sess_finish_growing_block(mut sess) }
 
     sess_finalize_pages_and_free_pools(mut sess, mut fonts, mut images)
-}
-
-pub fn StreamingPaginatorSession.close_table_and_body(
-    mut sess: StreamingPaginatorSession,
-    move extra_footers: Vec<LayoutBox>,
-    move trailing_body: Vec<LayoutBox>,
-    mut fonts: FontRegistry,
-    mut images: Vec<DecodedImage>,
-) -> () {
-    let lvls: Vec<Vec<LayoutBox>> = [move trailing_body]
-    sess.close_table_and_body_wrapped(move extra_footers, move lvls, mut fonts, mut images)
 }
 
 // Emit up to `batch_limit` deferred @page margin-box overlays into `sw.out` (<= 64 KiB/step!).
