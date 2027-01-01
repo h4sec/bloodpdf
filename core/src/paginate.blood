@@ -17665,11 +17665,14 @@ pub fn StreamingPaginatorSession.stream_table_end(
     mut images: Vec<DecodedImage>,
     mut fonts: FontRegistry,
 ) -> () {
-    let groups = if sess.p.lazy_ctx is .Some(lazy) {
+    let late = if sess.p.lazy_ctx is .Some(lazy) {
         lazy_table_late_groups(lazy, sess.p.style_pool, tbody_id, min_node_id)
     } else { [] }
+    // In the order they are placed
+    let groups: Vec<LateRowGroup> = []
     let footers: Vec<LateRowGroup> = []
-    for g in groups { if g.is_footer { footers.push(g) } }
+    for g in late { if g.is_footer { footers.push(g) } else { groups.push(g) } }
+    for g in footers { groups.push(g) }
     sess.note_next_group(groups.view_of(), 0u64)
     sess.stream_loaded_rows(mut fonts, mut images)
     for gi in 0..groups.len() {

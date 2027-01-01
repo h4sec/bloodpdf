@@ -4165,6 +4165,13 @@ test "the border of a collapsed table isn't repeated between its streamed row gr
         let (places, _) = engine_test_places("table{border-collapse:collapse;border-top:6pt solid #000}", "<table>${engine_test_rows(n)}<tbody><tr><td>LOOSE</td></tr></tbody></table>", ["ROW", "LOOSE"])
         assert std.f64.abs(std.f64.abs(places[0][n - 1u64].1 - places[1][0].1) - 10.0) < 0.1
     }
+    // A footer between the row groups is printed after them, and so is its border.
+    let foot = "<tfoot><tr><td style='border-top:6pt solid'>PARA</td></tr></tfoot>"
+    let body = "<tbody><tr><td>LOOSE</td></tr></tbody>"
+    let start = "<table><col style='background:#eee'>${engine_test_rows(130u64)}"
+    let (middle, _) = engine_test_places("table{border-collapse:collapse}", "$start$foot$body</table>TAIL", words)
+    let (last, _) = engine_test_places("table{border-collapse:collapse}", "$start$body$foot</table>TAIL", words)
+    for i in 0..words.len() { assert std.f64.abs(middle[i][0].1 - last[i][0].1) < 0.1 }
 }
 
 test "what follows a streamed table is placed as after a short one if the pages differ" {
