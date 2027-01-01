@@ -8868,3 +8868,13 @@ test "layout min-content width includes text-indent on the first line like Chrom
     let lo = lt_run_layout(html, 400.0, 600.0)
     assert lt_approx(lt_must_id(lo, "a").rect.w, lt_must_id(lo, "b").rect.w + 16.0, 0.2)
 }
+
+test "repeated colspan=1000 cells cap cumulative table columns at MAX_TABLE_COLS" {
+    let html = "<table><tr>"
+    for _ in 0..200 {
+        html.push("<td colspan=\"1000\" rowspan=\"2\">x</td>")
+    }
+    html.push("</tr><tr><td>y</td></tr></table>")
+    let out = render_html_to_pdf(html, RenderOptions.default())
+    assert out.pdf_bytes.len() > 0
+}

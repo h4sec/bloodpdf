@@ -22602,6 +22602,10 @@ priv fn trim_ws_node_run(state: LayoutState, nodes: [u32]) -> (u64, u64) {
     (lo, hi)
 }
 
+// Cap cumulative table columns so repeated colspan="1000" cells cannot
+// allocate hundreds of MiB/GiB of dense per-column arrays.
+priv const MAX_TABLE_COLS: u64 = 16_384u64
+
 priv fn flush_anon_cell_run(
     state: LayoutState,
     pending: [u32],
@@ -22619,20 +22623,21 @@ priv fn flush_anon_cell_run(
     while cur_col < occ_rem.len() && occ_rem[cur_col] > 0u16 {
         cur_col = cur_col + 1u64
     }
+    let eff_col = if cur_col >= MAX_TABLE_COLS { MAX_TABLE_COLS - 1u64 } else { cur_col }
     let start_i = anon_pool.len().to_u32()
     for k in lo..hi {
         vpush_u32(mut anon_pool, pending[k])
     }
     let len_i = (hi - lo).to_u32()
-    if cur_col + 1u64 > max_cols {
-        max_cols = cur_col + 1u64
+    if eff_col + 1u64 > max_cols {
+        max_cols = eff_col + 1u64
     }
     // The cell's node is its first DOM node, or the host of a lone ::before / ::after
     // (a text node stands for its parent's style too).
     let first_node = if table_pseudo_is_marker(pending[lo]) { table_pseudo_host(pending[lo]) } else { pending[lo] }
     vpush_table_cell(mut row_cells, TableCellInfo {
         node_id: first_node
-        col: cur_col.to_u32()
+        col: eff_col.to_u32()
         colspan: 1u16
         rowspan: 1u16
         row_in_group: r_idx.to_u32()
@@ -22641,7 +22646,9 @@ priv fn flush_anon_cell_run(
         anon_start: start_i
         anon_len: len_i
     })
-    cur_col = cur_col + 1u64
+    if cur_col < MAX_TABLE_COLS {
+        cur_col = cur_col + 1u64
+    }
 }
 
 priv fn collect_table_row_cells_from_nodes(
@@ -22714,8 +22721,16 @@ priv fn collect_table_row_cells_from_nodes(
         while cur_col < occ_rem.len() && occ_rem[cur_col] > 0u16 {
             cur_col = cur_col + 1u64
         }
+        let eff_col = cur_col
+        let eff_colspan = colspan
+        if eff_col >= MAX_TABLE_COLS {
+            eff_col = MAX_TABLE_COLS - 1u64
+            eff_colspan = 1u64
+        } else if eff_colspan > MAX_TABLE_COLS - eff_col {
+            eff_colspan = MAX_TABLE_COLS - eff_col
+        }
         if rowspan > 1u64 {
-            let need_c = cur_col + colspan
+            let need_c = eff_col + eff_colspan
             if occ_rem.len() < need_c {
                 occ_rem.reserve(need_c - occ_rem.len())
                 while occ_rem.len() < need_c {
@@ -22723,25 +22738,25 @@ priv fn collect_table_row_cells_from_nodes(
                 }
             }
             let rem_v = if rowspan > 65535u64 { 65535u16 } else { rowspan.to_u16() }
-            for dc in 0..colspan {
-                if rem_v > occ_rem[cur_col + dc] {
-                    occ_rem[cur_col + dc] = rem_v
+            for dc in 0..eff_colspan {
+                if rem_v > occ_rem[eff_col + dc] {
+                    occ_rem[eff_col + dc] = rem_v
                 }
             }
         }
-        if cur_col + colspan > max_cols {
-            max_cols = cur_col + colspan
+        if eff_col + eff_colspan > max_cols {
+            max_cols = eff_col + eff_colspan
         }
         vpush_table_cell(mut row_cells, TableCellInfo {
             node_id: cid
-            col: cur_col.to_u32()
-            colspan: colspan.to_u16()
+            col: eff_col.to_u32()
+            colspan: eff_colspan.to_u16()
             row_in_group: r_idx.to_u32()
             rowspan: if rowspan > 65535u64 { 65535u16 } else { rowspan.to_u16() }
             vertical_align: cs.vertical_align
             is_anon: false
         })
-        cur_col = cur_col + colspan
+        cur_col = eff_col + eff_colspan
     }
 
     if !pending_non_cell.is_empty() {
