@@ -5854,15 +5854,17 @@ priv fn css_parse_an_plus_b(raw: str) -> Option<(i32, i32)> {
 }
 
 priv fn css_matches_an_plus_b(idx_1based: u32, a: i32, b: i32) -> bool {
-    let idx = idx_1based.to_i32()
-    if a == 0 {
-        return idx == b
+    let idx = idx_1based.to_i64()
+    let a64 = a.to_i64()
+    let b64 = b.to_i64()
+    if a64 == 0 {
+        return idx == b64
     }
-    let diff = idx - b
-    if a > 0 {
-        diff >= 0 && diff % a == 0
+    let diff = idx - b64
+    if a64 > 0 {
+        diff >= 0 && diff % a64 == 0
     } else {
-        diff <= 0 && (-diff) % (-a) == 0
+        diff <= 0 && (-diff) % (-a64) == 0
     }
 }
 

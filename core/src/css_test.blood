@@ -4587,3 +4587,17 @@ test "test_reg180_fast_elem_cache_bounds_check_data_start" {
     sess.style_initial(tree)
     assert sess.node_style.len() == tree.nodes.len()
 }
+
+test "nth-child An+B handles i32::MIN without integer overflow" {
+    let dom = parse_html("<ul><li id=\"a\">a</li><li id=\"b\">b</li></ul>")
+    let css = "li:nth-child(2n-2147483648) { color: #ff0000; } li:nth-child(-2147483648n+1) { background-color: #0000ff; } li:nth-child(-2n-2147483648) { border-top-width: 7px; }"
+    let st = compute_styles(dom, parse_stylesheet(css), PAGE_A4_WIDTH, PAGE_A4_HEIGHT)
+    let sa = st.style_of(css_find_id(dom, "a"))
+    let sb = st.style_of(css_find_id(dom, "b"))
+    assert sa.color != Color.rgb(255, 0, 0)
+    assert sb.color == Color.rgb(255, 0, 0)
+    assert sa.background_color == Color.rgb(0, 0, 255)
+    assert sb.background_color != Color.rgb(0, 0, 255)
+    assert css_test_approx(sa.border_top.width, 0.0)
+    assert css_test_approx(sb.border_top.width, 0.0)
+}
