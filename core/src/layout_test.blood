@@ -4432,6 +4432,14 @@ test "background tiles follow the final height of a cell and its absolute inset 
     assert lt_approx(lo.extras[cell.extra_id.to_u64()].background_tiles[0].height, cell.rect.h, 0.01)
 }
 
+test "an image below another background layer covers a stretched item" {
+    let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
+    let lo = lt_run_layout("<!DOCTYPE html><div style='display:flex'><div id='a' style='width:40pt;background:linear-gradient(red, blue), url($gif) 0 0 / 100% 100%'>Row</div><div style='height:80pt'></div></div>", 300.0, 800.0)
+    let a = lt_must_id(lo, "a")
+    assert lt_approx(a.rect.h, 80.0, 0.01)
+    assert lt_approx(lo.extras[a.extra_id.to_u64()].background_tiles[0].height, 80.0, 0.01)
+}
+
 test "percentage images can shrink with the flex column that supplies their width" {
     let png = lt_make_rgb_png_data_uri(240u32, 120u32)
     let lo = lt_run_layout("""
@@ -6619,6 +6627,38 @@ test "a grid item with calc-size keeps its height or takes that of its row" {
     for (html, content, want) in cases {
         let lo = lt_run_layout("<!DOCTYPE html><div style='display:grid;$html<div style='height:$content'></div></div></div>", 300.0, 800.0)
         assert lt_approx(lt_must_id(lo, "a").rect.h, want, 0.01)
+    }
+}
+
+test "calc-size counts from a row or line that can't grow, and its child from the result" {
+    let item = "<div id='a' style='width:50px;height:calc-size(auto, SIZE)'><div id='b' style='height:100%;overflow:hidden'><div style='height:CONTENTpx'></div></div></div></div>"
+    // The height of the item and of its child in px. Where the row or line can grow, the item fills it.
+    let cases: [(str, str, str, f64)] = [
+        ("display:grid;grid-template-rows:80px", "size * 0.5", "20", 40.0),
+        ("display:grid;grid-template-rows:80px", "size + 10px", "120", 90.0),
+        ("display:grid;grid-template-rows:80px", "30px", "20", 30.0),
+        ("display:grid;grid-template-rows:80px", "30px", "30", 30.0),
+        ("display:grid;grid-template-rows:20px", "size * 0.5", "40", 10.0),
+        ("display:grid;grid-template-rows:minmax(0,80px)", "size * 0.5", "20", 40.0),
+        ("display:grid;grid-template-rows:minmax(auto,80px)", "size * 0.5", "20", 80.0),
+        ("display:flex;height:80px", "size * 0.5", "20", 40.0),
+        ("display:flex;height:80px", "size + 10px", "120", 90.0),
+        ("display:flex;height:80px", "30px", "20", 30.0),
+        ("display:flex;height:80px;flex-wrap:wrap", "size * 0.5", "120", 80.0),
+        ("display:flex;min-height:80px", "size * 0.5", "120", 80.0),
+        ("display:flex;position:absolute;top:0;bottom:0", "size * 0.5", "20", 1066.667),
+    ]
+    for (style, size, content, want) in cases {
+        let html = "<!DOCTYPE html><div style='$style'>$item"
+        let lo = lt_run_layout(html.replace("SIZE", size).replace("CONTENT", content), 300.0, 800.0)
+        assert lt_approx(lt_must_id(lo, "a").rect.h, want * 0.75, 0.01)
+        assert lt_approx(lt_must_id(lo, "b").rect.h, want * 0.75, 0.01)
+    }
+    // A percentage of no height is no height of the row, also in a column that gives it one.
+    let col = "<!DOCTYPE html><div style='display:flex;flex-direction:column;min-height:60px'><div style='display:flex;ROW'><div id='a' style='height:calc-size(auto, size * 0.5)'><div style='height:70px'></div></div></div></div>"
+    let rows: [(str, f64)] = [("height:80px", 40.0), ("height:100%", 35.0), ("height:80px;flex:1", 60.0)]
+    for (row, want) in rows {
+        assert lt_approx(lt_must_id(lt_run_layout(col.replace("ROW", row), 300.0, 800.0), "a").rect.h, want * 0.75, 0.01)
     }
 }
 
