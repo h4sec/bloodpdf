@@ -8595,6 +8595,12 @@ priv fn take_row_breaks(
     apply_row_break_override(mut p, mut row, before, after)
 }
 
+// Whether a row ends the page with its own break or with one in `cell_ends`
+priv fn row_ends_page(brk_after: BreakValue, ri: u64, cell_ends: [(u64, u64, BreakValue)]) -> bool {
+    for ce in cell_ends { if ce.0 == ri { return true } }
+    is_forced_break(brk_after)
+}
+
 priv fn contains_flow_table(box: LayoutBox, styles: StylePool, depth: u32) -> bool {
     if depth >= MAX_PAGINATE_DEPTH { return false }
     for child in box.children {
@@ -8891,7 +8897,7 @@ priv fn Paginator.place_table(
                     }
                     seg_h = seg_h + rows[ri].rect.h + spacing_v
                     let rba = p.style_pool.styles[rsid].break_after
-                    if is_forced_break(rba) {
+                    if row_ends_page(rba, start_ri + ri, cell_ends) {
                         break
                     }
                 }
@@ -9018,8 +9024,7 @@ priv fn Paginator.place_table(
             let ri_brk_after = p.style_pool.styles[body_rows[ri].style_id.to_u64()].break_after
             if ri + 1u64 < total_rows {
                 let nxt_brk_before = p.style_pool.styles[body_rows[ri + 1u64].style_id.to_u64()].break_before
-                let cur_forced = is_forced_break(ri_brk_after)
-                for ce in cell_ends { cur_forced = cur_forced || ce.0 == ri }
+                let cur_forced = row_ends_page(ri_brk_after, ri, cell_ends)
                 let nxt_forced = is_forced_break(nxt_brk_before)
                 let avoid_edge = ri_brk_after == BreakValue.Avoid || nxt_brk_before == BreakValue.Avoid
                 if !cur_forced && !nxt_forced && avoid_edge {

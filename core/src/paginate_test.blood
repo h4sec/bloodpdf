@@ -628,8 +628,10 @@ test "page breaks in table cells give the right pages" {
             "First Alpha Side Next"),
         ("<tr><td>First</td></tr><tr><td><div style='container-type:size;height:20pt'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
-        // A break at the end of one of several cells ends the page, also if the next row avoids one
+        // A break at the end of one of several cells ends the page, also if the next row or the group avoids one
         ("<tr style='height:40pt'><td>First</td></tr><tr style='height:40pt'><td><div class='b'>Alpha</div></td><td>Side</td></tr><tr style='height:40pt;break-before:avoid'><td>Next</td></tr>",
+            "First Alpha Side|Next"),
+        ("<tr style='height:40pt'><td>First</td></tr><tbody style='break-inside:avoid'><tr style='height:40pt'><td><div class='b'>Alpha</div></td><td>Side</td></tr><tr style='height:40pt'><td>Next</td></tr></tbody>",
             "First Alpha Side|Next"),
         // A footnote has its room below the lines
         ("<tr><td>First</td></tr><tr><td><div class='b'>Alpha<span style='float:footnote'>Note<br>Note<br>End</span><br>Beta<br>Gamma</div></td></tr><tr><td>Next</td></tr>",
