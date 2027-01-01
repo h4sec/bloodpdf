@@ -3950,19 +3950,22 @@ priv fn Paginator.next_page_widths(p: Paginator) -> Vec<f64> {
     widths
 }
 
-// The width inside the boxes around the content that is placed, on a page with `page_w` for content
+// The width inside the boxes around the content that is placed, on a page with `page_w` for content. It is known for
+// some page widths, and follows the line through the two nearest ones for others.
 priv fn Paginator.room_w(p: Paginator, page_w: f64) -> f64 {
-    let room = page_w
-    let off: f64 = 0.0
-    for i in 0..p.rooms.len() {
-        let (w, r) = p.rooms[i]
-        if i == 0u64 || std.f64.abs(w - page_w) < off {
-            off = std.f64.abs(w - page_w)
-            // A page of another width, such as one with a name, differs as much inside the boxes.
-            room = r + page_w - w
+    let near = (std.f64.INFINITY, page_w)
+    let other = near
+    for (w, r) in p.rooms {
+        if std.f64.abs(w - near.0) <= 0.5 { continue }
+        if std.f64.abs(w - page_w) < std.f64.abs(near.0 - page_w) {
+            other = near
+            near = (w, r)
+        } else if std.f64.abs(w - page_w) < std.f64.abs(other.0 - page_w) {
+            other = (w, r)
         }
     }
-    room
+    if near.0 == page_w || other.0 == std.f64.INFINITY { return near.1 }
+    near.1 + (page_w - near.0) * (near.1 - other.1) / (near.0 - other.0)
 }
 
 // Gives a long table with a width in percent, and its columns, the width that the boxes around it have on
@@ -17827,6 +17830,8 @@ pub fn StreamingPaginatorSession.layout_eof_tail(
     sess.tail_page_w = page_ws[0]
     for w in page_ws { sess.tail_page_w = f64_min(sess.tail_page_w, w) }
     page_ws.push(sess.p.laid_page_w)
+    // A narrower and a wider page, for `room_w`: 100px, as widths are rounded to pixels
+    for dw in [-75.0f64, 75.0] { page_ws.push(sess.p.laid_page_w + dw) }
     for w in page_ws { sess.tail_rooms.push((w, sess.p.wrapper_widths(sess.open_wrappers.view_of(), w))) }
     sess.sync_footnote_counter()
     let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }

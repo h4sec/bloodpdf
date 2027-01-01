@@ -4131,10 +4131,17 @@ test "what follows a streamed table is placed as after a short one if the pages 
             }
         }
     }
-    // The same on a page with a name and a width of its own
-    for (end, width) in [("<p style='height:20pt'></p>", "120"), ("<p>A</p>", "120"), ("<div style='padding:0 15pt'><p>A</p></div>", "90")] {
-        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page slim{size:180pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}main{padding:0 10.5pt 0 9.5pt}table{border-spacing:0}td,p{margin:0;padding:0}p{page:slim;background:#eee}</style></head><body><main><table>${engine_test_rows(130u64)}</table>$end</main></body></html>", opts)
-        assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
+    // The same on a page with a name and a width of its own, which can be narrower or wider. Text isn't cut off.
+    for (css, end, narrow, wide) in [
+        ("padding:0 10.5pt 0 9.5pt", "<p style='height:20pt'></p>", "120", "340.5"), ("padding:0 10.5pt 0 9.5pt", "<p>A</p>", "120", "340.5"),
+        ("padding:0 10.5pt 0 9.5pt", "<div style='padding:0 15pt'><p>A</p></div>", "90", "310.5"),
+        ("width:120pt", "<p>A</p>", "120", "120"), ("width:50%", "<p>A</p>", "70.5", "180.75"),
+    ] {
+        for (page_w, width) in [("180", narrow.clone()), ("400", wide.clone())] {
+            let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page own{size:${page_w}pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}main{$css}table{border-spacing:0}td,p{margin:0;padding:0}p{page:own;background:#eee;overflow:hidden}</style></head><body><main><table>${engine_test_rows(130u64)}</table>$end</main></body></html>", opts)
+            // The background and the area that the text is clipped to
+            assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") >= 1u32
+        }
     }
     // A box and the boxes in it are as wide as each page that they go on, but never wider.
     for (css, wide) in [("", 1u32), ("div{width:100%}", 0u32), ("div{display:flex;flex-direction:column}", 1u32)] {
