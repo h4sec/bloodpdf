@@ -8229,8 +8229,11 @@ priv fn place_fragmented_table_row(
     mut fonts: FontRegistry,
     images: [DecodedImage],
 ) -> () {
+    // A break of the row itself can come from its cell, which is placed the same way then.
+    let (brk_before, brk_after) = (p.style_pool.styles[row.style_id.to_u64()].break_before, p.style_pool.styles[row.style_id.to_u64()].break_after)
     if row.children.len() == 1u64 && p.depth < 8u32
         && (children_have_forced_break(row, p.style_pool, p.cur_page_name)
+            || is_forced_break(merge_break_values(brk_before, brk_after))
             || contains_flow_table(row.children[0], p.style_pool, 0u32))
     {
         if drop_first_break {
@@ -8484,6 +8487,8 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
 // Columns, flex and grid boxes and nested tables handle the breaks in them.
 priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, depth: u32) -> BreakValue {
     let st = styles.styles[b.style_id.to_u64()]
+    // A float has no breaks of its own, and the boxes above it don't end the cell.
+    if st.float != FloatKind.None { return BreakValue.Auto }
     let own = if leading { st.break_before } else { st.break_after }
     let multicol = st.column_count > 0u32 || !st.column_width.is_auto()
     let brk = BreakValue.Auto
@@ -8902,13 +8907,14 @@ priv fn Paginator.place_table(
         p.reserved_bottom = p.reserved_bottom + table_bot_inset
     }
     let total_rows = body_rows.len()
-    let trailing_break = BreakValue.Auto
     if total_rows > 0u64 {
         let leading_break = take_cell_edge_break(mut p, mut body_rows[0], true, headers.is_empty() && top_captions.is_empty())
         p.ensure_page_for_side(leading_break)
+        if top_captions.is_empty() { apply_row_break_override(mut p, mut body_rows[0], leading_break, BreakValue.Auto) }
         // With nothing below the row, no page may have only the repeated header.
         let deep = !headers.is_empty() && footers.is_empty() && bottom_captions.is_empty()
-        trailing_break = take_cell_edge_break(mut p, mut body_rows[total_rows - 1u64], false, deep)
+        let trailing_break = take_cell_edge_break(mut p, mut body_rows[total_rows - 1u64], false, deep)
+        apply_row_break_override(mut p, mut body_rows[total_rows - 1u64], BreakValue.Auto, trailing_break)
     }
     let repeat_thead = p.repeats_table_groups(headers.view_of(), thead_h)
     let repeat_thead_h = if repeat_thead { thead_h } else { 0.0 }
@@ -9275,10 +9281,7 @@ priv fn Paginator.place_table(
     // Emit bottom <caption> boxes AFTER <tfoot> & table chrome
     if !p.page_limit_hit {
         place_table_emit_captions(mut p, move bottom_captions, x_offset, true)
-        let final_trailing = merge_break_values(trailing_brk_after, trailing_break)
-        if is_forced_break(final_trailing) {
-            p.ensure_page_for_side(final_trailing)
-        }
+        p.ensure_page_for_side(trailing_brk_after)
     }
 }
 
