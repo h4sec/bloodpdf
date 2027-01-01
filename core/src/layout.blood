@@ -11859,7 +11859,7 @@ priv fn resolve_length_exprs(
             src: expr.value.trim()
             pos: 0
             depth: 0
-            em_pt: used.font_size
+            em_pt: expr.em_pt ?? used.font_size
             rem_pt: expr.rem_pt
             ch_pt: expr.ch_pt
             lh_pt: expr.lh_pt
@@ -11905,7 +11905,7 @@ priv fn resolve_position_expressions(
             src: expr.value
             pos: 0
             depth: 0
-            em_pt: used.font_size
+            em_pt: expr.em_pt ?? used.font_size
             rem_pt: expr.rem_pt
             ch_pt: expr.ch_pt
             lh_pt: expr.lh_pt

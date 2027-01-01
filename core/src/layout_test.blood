@@ -6676,7 +6676,11 @@ test "calc-size doesn't make a stretched flex or grid container cut off its own 
     }
 }
 
-test "an inherited margin with min() counts from the font size of the parent" {
+test "inherited sizes with min() count from the font size of the parent" {
+    for (outer, inner) in [("flex:0 0 min(100%, 3em)", "flex:inherit"), ("flex-basis:min(100%, 3em)", "flex:0 0 auto;flex-basis:inherit"), ("max-width:min(100%, 3em)", "width:200px;max-width:inherit")] {
+        let lo = lt_run_layout("<!DOCTYPE html><div style='display:flex;width:200px;font-size:20px;min-width:200px;$outer'><div id='a' style='font-size:10px;min-width:0;$inner'></div></div>", 300.0, 800.0)
+        assert lt_approx(lt_must_id(lo, "a").rect.w, 45.0, 0.01)
+    }
     for size in ["10px", "42px"] {
         let lo = lt_run_layout("<!DOCTYPE html><div style='width:200px;font-size:20px;margin-left:min(100%, 3em)'><div id='a' style='font-size:$size;margin:inherit'>Row</div></div>", 300.0, 800.0)
         assert lt_approx(lt_must_id(lo, "a").rect.x, 90.0, 0.01) && lt_approx(lt_must_id(lo, "a").rect.w, 105.0, 0.01)
