@@ -8475,8 +8475,10 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
         if pos == Position.Absolute || pos == Position.Fixed { continue }
         // With only text in the cell, a break of the cell itself has no effect.
         if deep && row.children[0].children[idx].kind == BoxKind.TextLine { continue }
-        if deep { return take_cell_break(mut row.children[0], row.rect.y + row.rect.h, mut p.style_pool, leading) }
         let brk = if leading { p.style_pool.styles[sid.to_u64()].break_before } else { p.style_pool.styles[sid.to_u64()].break_after }
+        // One on that box itself is always taken.
+        if deep && is_forced_break(brk) { return take_edge_break(mut row.children[0], mut p.style_pool, leading, true, 0u32) }
+        if deep { return take_cell_break(mut row.children[0], row.rect.y + row.rect.h, mut p.style_pool, leading) }
         if is_forced_break(brk) {
             let style = p.style_pool.get(sid)
             if leading { style.break_before = BreakValue.Auto } else { style.break_after = BreakValue.Auto }
@@ -8563,12 +8565,18 @@ priv fn take_row_breaks(
         if starts { before = merge_break_values(before, take_cell_break(mut row.children[ci], cell.y + cell.h, mut p.style_pool, true)) }
         if ends {
             let bottom = row.rect.y + row.rect.h
+            // A cell that goes on in the next rows ends here if its content fits in this row, at the top.
+            let up = 0.0
             if cell.y + cell.h > bottom + 1.0 && !row.children[ci].children.is_empty() {
-                // A cell that goes on in the next rows: its content counts as if it were at the top.
                 let e = p.edge_pool.edges[row.children[ci].edges_id.to_u64()]
-                bottom += f64_max(0.0, row.children[ci].children[0].rect.y - cell.y - e.border.top - e.padding.top)
+                up = f64_max(0.0, row.children[ci].children[0].rect.y - cell.y - e.border.top - e.padding.top)
             }
-            after = take_cell_break(mut row.children[ci], bottom, mut p.style_pool, false)
+            after = take_cell_break(mut row.children[ci], bottom + up, mut p.style_pool, false)
+            if up > 0.0 && is_forced_break(after) {
+                for child in mut row.children[ci].children {
+                    shift_box_tree_pools(mut child, 0.0, 0.0 - up, mut p.run_pool, mut p.extras)
+                }
+            }
         }
         if row.children.len() > 1u64 && is_forced_break(after) {
             cell_ends.push((ri, ci, after))

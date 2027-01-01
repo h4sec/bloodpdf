@@ -585,6 +585,17 @@ test "a page break in a table cell loses no lines that go on below the row" {
     }
 }
 
+test "a page break at the end of a spanning cell comes after its first row if its content fits there" {
+    // The text is in the middle of both rows, which would be cut at the end of the first one.
+    let out = pt_run_paginate("""
+    <style>@page { size: 300pt 400pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } td { padding: 0 }</style>
+    <table><tr><td>First</td></tr><tr style="height:80pt"><td rowspan="2" style="overflow:hidden"><div style="break-after:page">Alpha<br>Beta</div></td><td>Side</td></tr>
+    <tr style="height:80pt"><td>Next</td></tr></table>
+    """, RenderOptions.default())
+    assert out.pages.len() == 2
+    assert pt_page_contains_text(out.pages[0], "Alpha") && pt_page_contains_text(out.pages[0], "Beta") && pt_page_contains_text(out.pages[1], "Next")
+}
+
 test "a page break on a float at the end of a table cell isn't one of the row" {
     let out = pt_run_paginate(
         "<table><tr><td>First</td></tr><tr><td><div style='float:left;break-after:page'>Row</div></td><td>Side</td></tr><tr><td>Last</td></tr></table>",
@@ -599,7 +610,8 @@ test "a terminal break in a table cell does not repeat the header alone" {
     <tbody><tr><td><div style="break-after:page">Detail</div></td></tr></tbody></table>
     """
     let on_cell = html.replace(" style=\"break-after:page\"", "").replace("<tbody><tr><td>", "<tbody><tr><td style=\"break-after:page\">")
-    for html in [html, html.replace("<div", "<div><div").replace("</div>", "</div></div>"), on_cell, on_cell.replace("</div>", "</div>End")] {
+    let low = html.replace("break-after:page", "break-after:page;height:5pt")
+    for html in [html, low, html.replace("<div", "<div><div").replace("</div>", "</div></div>"), on_cell, on_cell.replace("</div>", "</div>End")] {
         let out = pt_run_paginate(html, RenderOptions.default())
         assert out.pages.len() == 1
         assert pt_page_contains_text(out.pages[0], "Detail")
