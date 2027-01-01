@@ -618,10 +618,24 @@ test "page breaks that are not taken out of a table cell work as before" {
             "Alpha Head|Beta Delta End Head"),
         ("$head<tr><td><div class='b'>Alpha</div></td></tr><tr><td><div class='b'>Beta</div></td></tr><tr><td><div style='contain:layout'><div style='break-before:page'>Gamma</div></div></td></tr>",
             "Alpha Head|Beta Head|Gamma Head"),
-        // Layout containment keeps breaks in the box
+        // The page with only the header stays for a break after an empty box, and in a row beside a spanning cell
+        ("$head<tr><td>First</td></tr><tr style='break-before:page'><td><div><div id='a'></div><div style='break-before:page'>Alpha</div></div></td></tr><tr><td>Next</td></tr>",
+            "First Head|Head|Alpha Next Head"),
+        ("$head<tr><td rowspan='2'>Group</td><td>First</td></tr><tr style='break-before:page'><td><div style='break-before:page'>Alpha<br>Beta<br>Gamma<br>Delta<br>End</div></td></tr><tr><td>Next</td></tr>",
+            "Group First Head|Head|Alpha Gamma Head|Delta End Next Head"),
+        // It isn't made after a break that ended the page above, in a row with a footnote
+        ("$head<tr><td><div class='b'>Alpha</div></td></tr><tr><td><div class='b'>Beta</div></td></tr><tr><td><div style='break-before:page'>Gamma<span style='float:footnote'>Note</span></div></td></tr>",
+            "Alpha Head|Beta Head|Gamma Note Head"),
+        // Layout and size containment keep breaks in the box
         ("<tr><td>First</td></tr><tr><td><div style='contain:layout'><div style='break-before:page'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
         ("<tr><td>First</td></tr><tr><td><div style='contain:content'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
+            "First Alpha Side Next"),
+        ("<tr><td>First</td></tr><tr><td><div style='contain:size;height:20pt'><div style='break-before:page'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
+            "First Alpha Side Next"),
+        ("<tr><td>First</td></tr><tr><td><div style='container-type:size;height:20pt'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
+            "First Alpha Side Next"),
+        ("<tr><td>First</td></tr><tr><td><div style='content-visibility:auto'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
         // A footnote has its room below the lines
         ("<tr><td>First</td></tr><tr><td><div class='b'>Alpha<span style='float:footnote'>Note<br>Note<br>End</span><br>Beta<br>Gamma</div></td></tr><tr><td>Next</td></tr>",
