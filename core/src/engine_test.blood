@@ -3935,7 +3935,7 @@ test "cells of several lines far down a streamed table don't widen their column"
         "LOCATIONS<ul><li>EAST</li><li>SW</li></ul>",
         "<ul><li>Shipping<ul><li>North</li><li>South</li></ul></li></ul>",
         "ALASKA<br>OREGON",
-        "Street&nbsp;&nbsp;&nbsp;&#10;1<br>Louisiana",
+        "Street&nbsp;&nbsp;&nbsp;1<br><span>Louisiana</span>",
         // The widest text isn't the longest.
         "California<br>California</td><td></td></tr><tr><td>OKLAHOMA<br>Louisiana",
     ] {
@@ -3948,17 +3948,19 @@ test "cells of several lines far down a streamed table don't widen their column"
     }
 }
 
-test "cells with boxes side by side far down a streamed table widen their column" {
+test "cells with more than plain lines far down a streamed table widen their column" {
     let rows = engine_test_rows(135u64, "<tr><td>Row</td><td>COL</td></tr>")
     for (css, cell) in [
         ("", "<div style='DISPLAY: inline'>CALIFORNIA</div><div style='display:inline'>LOUISIANA</div>"),
-        ("li{display:inline-block}", "<ul><li>CALIFORNIA</li><li>LOUISIANA</li></ul>"),
+        (".a div{display:inline-block}", "<div>CALIFORNIA</div><div>LOUISIANA</div>"),
         (".a .row{display:flex}", "<div class='b row'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
-        ("#a\\ b{display:flex}", "<div id='a b'><ul><li>CALIFORNIA</li></ul><ul><li>LOUISIANA</li></ul></div>"),
+        ("#a\\ b{display:flex}", "<div id='a b'><p>CALIFORNIA</p><p>LOUISIANA</p></div>"),
         (".a\\=b{column-width:20pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         (".a i{display:none}", "CALIFORNIA<br class='i'><i><br></i>LOUISIANA"),
         ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
+        ("", "CALIFORNIA<div hidden></div>LOUISIANA"), ("", "<h2>CALIFORNIA</h2><h2>LOUISIANA</h2>"),
+        ("div div{position:fixed}", "<div>CALIFORNIA<div></div>LOUISIANA</div>"), ("td .in{margin:0 5pt}", "<p class=in>CALIFORNIA</p><p class=in>LOUISIANA</p>"),
     ] {
         let style = "table{width:60pt}td{white-space:nowrap}$css"
         let (early, _) = engine_test_places(style, "<table class=a><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
@@ -3968,8 +3970,8 @@ test "cells with boxes side by side far down a streamed table widen their column
         assert late[0][0].0 > f64_max(early[0][0].0, joined[0][0].0) - 0.01
     }
     // Rules for other elements leave a cell its lines.
-    let style = "table{width:60pt}header{display:flex}p::after{display:flex}"
-    let cell = "<p class='float column'>California</p><p style='color:red'>California</p>"
+    let style = "table{width:60pt}header{display:flex}td{font-size:8pt}p{margin:0 0 3pt;color:red}"
+    let cell = "<p class='note'>California</p><p>California</p>"
     let (early, _) = engine_test_places(style, "<table><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
     let (late, _) = engine_test_places(style, "<table>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
     assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
@@ -3996,7 +3998,7 @@ test "what follows a streamed table is placed as after a short one if the pages 
     for (css, width) in [
         ("", "260.25"), ("main{width:100%}", "260.25"), ("main{width:50%}", "130.5"),
         ("main{width:160pt}", "159.75"), ("p{max-width:150pt;padding:0 5pt}main::after{max-width:160pt}", "159.75"),
-        ("p,main::after{max-width:80%;margin-right:60pt}", "200.25"), ("main{width:100%;max-width:240pt}", "240"), ("body{width:100%;max-width:160pt}", "159.75"),
+        ("p,main::after{max-width:80%;margin-right:60pt}", "200.25"), ("p,main::after{width:80%;max-width:200pt}", "200.25"), ("main{width:100%;max-width:240pt}", "240"), ("p{min-width:240pt}", "260.25"), ("body{width:100%;max-width:160pt}", "159.75"),
     ] {
         for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee;break-before:page}", "<p>A</p>")] {
             // The first page is narrower, or every other one before the last.

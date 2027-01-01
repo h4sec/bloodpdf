@@ -4235,10 +4235,11 @@ priv fn box_laid_page_w(b: LayoutBox, extras: [LayoutExtra], default_w: f64) -> 
     default_w
 }
 
-// The width of the content of a box without a width of its own, in one with `room_w` for content
-priv fn auto_content_w(st: ComputedStyle, e: BoxEdges, room_w: f64) -> f64 {
+// The width of the content of a box in one with `room_w` for content
+priv fn content_w_in(st: ComputedStyle, e: BoxEdges, room_w: f64) -> f64 {
     let free_w = room_w - e.margin.left - e.margin.right - e.border.left - e.border.right - e.padding.left - e.padding.right
-    clamp_content_width(st, free_w, room_w, e.padding, e.border)
+    let own_w = if st.width.resolve_opt(room_w) is .Some(w) { to_content_w(st, w, e.padding, e.border) } else { free_w }
+    clamp_content_width(st, own_w, room_w, e.padding, e.border)
 }
 
 // Fits a box laid out in a width of `old_w` to one of `new_w`, without laying out its lines again.
@@ -4247,11 +4248,11 @@ priv fn adjust_auto_width_box(mut b: LayoutBox, old_w: f64, new_w: f64, style_po
         return
     }
     let st = style_pool.styles[b.style_id.to_u64()]
-    if !st.width.is_auto() || b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None {
+    if st.width.is_intrinsic() || b.kind != BoxKind.Block || st.position == Position.Absolute || st.position == Position.Fixed || st.float != FloatKind.None {
         return
     }
     let e = edge_pool.edges[b.edges_id.to_u64()]
-    let dw = auto_content_w(st, e, new_w) - auto_content_w(st, e, old_w)
+    let dw = content_w_in(st, e, new_w) - content_w_in(st, e, old_w)
     let content_w = b.rect.w - e.border.left - e.border.right - e.padding.left - e.padding.right
     b.rect.w = f64_max(0.0, b.rect.w + dw)
     if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < extras.len() {

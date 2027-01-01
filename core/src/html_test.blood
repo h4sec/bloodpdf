@@ -1110,8 +1110,8 @@ test "test_reg180_scan_remaining_tbody_omitted_close_tags" {
                 assert cols.len() == 6u64
                 assert cols[0].0 == "COL0_KEEP_LONGER"
                 assert cols[1].0 == "COL1_LONGEST_WORD"
-                assert cols[5].0 == "WITHOUT_END_TAG"
-                assert cols[5].1 == "WITHOUT_END_TAG"
+                assert cols[5].0 == "LINELINExWITHOUT_END_TAG"
+                assert cols[5].1 == "e fg LINELINExWITHOUT_END_TAG"
                 assert cols[2].0 == ""
                 assert cols[3].0 == "COL3_VAL"
                 break

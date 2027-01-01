@@ -14179,28 +14179,35 @@ pub fn CssStyleSession.can_stream_children(s: CssStyleSession) -> bool {
     !s.index.need_elem_cnt && !s.index.need_prev_elem && !s.index.need_type_idx
 }
 
-// The classes, ids and tags of elements that the document's rules can hide, put beside each other
-// or lay out the content of in a row; "*": any element.
-pub fn CssStyleSession.side_by_side_names(s: CssStyleSession) -> Map<str, bool> {
+// The classes, ids and tags of elements whose text the document's rules can make wider, or put beside other text;
+// "*": any element. Rules for all cells or rows only count if they change how lines are laid out, because the style
+// of a cell is known.
+pub fn CssStyleSession.line_width_names(s: CssStyleSession) -> Map<str, bool> {
     let names: Map<str, bool> = Map.new()
     for r in s.index.rules {
-        if r.is_ua || r.sel.pseudo_elem != CssPseudoElem.None { continue }
-        let side_by_side = for d in r.declarations {
-            let value = std.text.ascii_lower_str(d.value).trim()
-            if std.text.eq_ignore_ascii_case(d.property, "display") && !packed_str_has(";block;list-item;flow-root;", value)
-                || std.text.eq_ignore_ascii_case(d.property, "float") && value != "none"
-                || packed_str_has(";columns;column-count;column-width;", std.text.ascii_lower_str(d.property))
-            { break true }
-        } else { false }
-        if !side_by_side { continue }
+        if r.is_ua { continue }
         let subject = r.sel.compounds[r.sel.compounds.len() - 1]
-        names.insert(
-            if !subject.ids.is_empty() { subject.ids[0].clone() }
+        let name = if !subject.ids.is_empty() { subject.ids[0].clone() }
             else if !subject.classes.is_empty() { subject.classes[0].clone() }
             else if !subject.tag.is_empty() { subject.tag.clone() }
-            else { "*" },
-            true,
-        )
+            else { "*" }
+        let of_cells = r.sel.pseudo_elem == CssPseudoElem.None && packed_str_has(";td;th;tr;tbody;table;body;html;", name)
+        let counts = for d in r.declarations {
+            let prop = std.text.ascii_lower_str(d.property)
+            let is_safe = if of_cells {
+                prop != "display" && !prop.starts_with("column")
+            } else if prop == "margin" || prop == "padding" {
+                let sides = css_split_ws_tokens(std.text.ascii_lower_str(d.value))
+                if sides.is_empty() { continue }
+                let right = std.num.min(sides.len(), 2u64) - 1u64
+                let left = if sides.len() == 4u64 { 3u64 } else { right }
+                packed_str_has(";0;0px;0pt;", sides[left]) && packed_str_has(";0;0px;0pt;", sides[right])
+            } else {
+                packed_str_has(";color;background;background-color;text-align;vertical-align;line-height;box-sizing;height;min-height;margin-top;margin-bottom;padding-top;padding-bottom;border-top;border-bottom;break-before;break-after;break-inside;page-break-before;page-break-after;page-break-inside;orphans;widows;", prop)
+            }
+            if !is_safe && !prop.starts_with("--") { break true }
+        } else { false }
+        if counts { names.insert(name, true) }
     }
     names
 }

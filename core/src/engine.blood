@@ -595,7 +595,7 @@ priv fn sr_process_batch(
         }
         let measured = MeasuredBoxes.of(dom, r.options.measure_attr)
         let col_hints: Vec<(str, str)> = if is_table_rows {
-            r.parser.scan_remaining_tbody_col_tokens(css.side_by_side_names())
+            r.parser.scan_remaining_tbody_col_tokens(css.line_width_names())
         } else {
             []
         }
