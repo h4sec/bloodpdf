@@ -561,21 +561,26 @@ test "a tall table row with a page break at the edge of its cell keeps all lines
     }
 }
 
-test "a page break deep in a low box of a table cell keeps all lines on its pages" {
+test "a page break in a table cell loses no lines that go on below the row" {
     let (open, close) = ("<div>".repeat(40u64), "</div>".repeat(40u64))
     let lines = ""
     for i in 0..16u32 { lines.push("Row$i<br>") }
     for side in ["before", "after"] {
-        let out = pt_run_paginate(
-            "<style>@page { size: 300pt 200pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } td { padding: 0 }</style><table><tr><td><div style='height:20pt'>$open<div style='break-$side:page'>$lines</div>$close</div></td></tr></table>",
-            RenderOptions.default(),
-        )
-        for i in 0..16u32 {
-            let shown = false
-            for page in out.pages {
-                if pt_page_find_text_run(page, "Row$i") is .Some(run) { shown = shown || run.y < 200.0 }
+        let block = "<div style='break-$side:page'>$lines</div>"
+        let low = "<table><tr><td>First</td></tr><tr><td><div style='height:20pt'>$block</div></td><td>Side</td></tr><tr><td>Last</td></tr></table>"
+        for body in [low, low.replace("height:20pt'>", "height:20pt;break-$side:page'>"), "<table><tr><td><div style='height:20pt'>$open$block$close</div></td></tr></table>",
+            "<table><tr><td>First</td></tr><tr style='height:160pt'><td rowspan='2' style='overflow:hidden'>$block</td><td>Side</td></tr><tr style='height:160pt'><td>Side</td></tr><tr><td>Last</td></tr></table>"] {
+            let out = pt_run_paginate(
+                "<style>@page { size: 300pt 400pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } td { padding: 0 } table { margin-top: 150pt }</style>$body",
+                RenderOptions.default(),
+            )
+            for i in 0..16u32 {
+                let shown = false
+                for page in out.pages {
+                    if pt_page_find_text_run(page, "Row$i") is .Some(run) { shown = shown || run.y < 400.0 }
+                }
+                assert shown
             }
-            assert shown
         }
     }
 }

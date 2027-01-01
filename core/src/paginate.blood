@@ -8475,7 +8475,7 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
         if pos == Position.Absolute || pos == Position.Fixed { continue }
         // With only text in the cell, a break of the cell itself has no effect.
         if deep && row.children[0].children[idx].kind == BoxKind.TextLine { continue }
-        if deep { return take_edge_break(mut row.children[0], mut p.style_pool, leading, 0u32) }
+        if deep { return take_cell_break(mut row.children[0], row.rect.y + row.rect.h, mut p.style_pool, leading) }
         let brk = if leading { p.style_pool.styles[sid.to_u64()].break_before } else { p.style_pool.styles[sid.to_u64()].break_after }
         if is_forced_break(brk) {
             let style = p.style_pool.get(sid)
@@ -8488,9 +8488,29 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
     BreakValue.Auto
 }
 
-// Removes the forced break at the start or end of `b`, its own or that of the first or last box in it, and returns it.
+// Whether something in the box goes on below `bottom`
+priv fn goes_below(b: LayoutBox, bottom: f64, styles: StylePool, depth: u32) -> bool {
+    if depth >= MAX_PAGINATE_DEPTH { return false }
+    for child in b.children {
+        let st = styles.styles[child.style_id.to_u64()]
+        if st.position == Position.Absolute || st.position == Position.Fixed { continue }
+        if child.rect.y + child.rect.h > bottom + 1.0 { return true }
+        if st.overflow_y == Overflow.Visible && goes_below(child, bottom, styles, depth + 1u32) { return true }
+    }
+    false
+}
+
+// Removes the forced break at the start or end of a cell, and returns it. The break stays in content that goes on
+// below `bottom`, the end of the row: the row is placed by its height, and only the break splits that content.
+priv fn take_cell_break(mut cell: LayoutBox, bottom: f64, mut styles: StylePool, leading: bool) -> BreakValue {
+    if !is_forced_break(take_edge_break(mut cell, mut styles, leading, false, 0u32)) { return BreakValue.Auto }
+    if goes_below(cell, bottom, styles, 0u32) { return BreakValue.Auto }
+    take_edge_break(mut cell, mut styles, leading, true, 0u32)
+}
+
+// The forced break at the start or end of `b`, its own or that of the first or last box in it. Removed with `take`.
 // Columns, flex and grid boxes and nested tables handle the breaks in them.
-priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, depth: u32) -> BreakValue {
+priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, take: bool, depth: u32) -> BreakValue {
     let st = styles.styles[b.style_id.to_u64()]
     // A float has no breaks of its own, and the boxes above it don't end the cell.
     if st.float != FloatKind.None { return BreakValue.Auto }
@@ -8499,12 +8519,13 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
     let brk = BreakValue.Auto
     if is_forced_break(own) {
         brk = own
-        let cleared = styles.get(b.style_id)
-        if leading { cleared.break_before = BreakValue.Auto } else { cleared.break_after = BreakValue.Auto }
-        b.style_id = styles.intern(move cleared)
+        if take {
+            let cleared = styles.get(b.style_id)
+            if leading { cleared.break_before = BreakValue.Auto } else { cleared.break_after = BreakValue.Auto }
+            b.style_id = styles.intern(move cleared)
+        }
     }
-    // Boxes nested deeper are not cut at the end of a page, and need the break themselves.
-    if depth >= 32u32 || multicol || is_atomic_kind(b.kind) || is_table_box(b.kind)
+    if depth >= MAX_PAGINATE_DEPTH || multicol || is_atomic_kind(b.kind) || is_table_box(b.kind)
         || b.kind == BoxKind.Grid || b.kind == BoxKind.Flex
     {
         return brk
@@ -8515,7 +8536,7 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
         let cs = styles.styles[b.children[idx].style_id.to_u64()]
         // A float above the first box moves with it.
         if cs.position == Position.Absolute || cs.position == Position.Fixed || (leading && cs.float != FloatKind.None) { continue }
-        return merge_break_values(brk, take_edge_break(mut b.children[idx], mut styles, leading, depth + 1u32))
+        return merge_break_values(brk, take_edge_break(mut b.children[idx], mut styles, leading, take, depth + 1u32))
     }
     brk
 }
@@ -8538,8 +8559,17 @@ priv fn take_row_breaks(
     for cell in row.children { span_end = f64_max(span_end, cell.rect.y + cell.rect.h) }
     let (before, after) = (BreakValue.Auto, BreakValue.Auto)
     for ci in 0..row.children.len() {
-        if starts { before = merge_break_values(before, take_edge_break(mut row.children[ci], mut p.style_pool, true, 0u32)) }
-        if ends { after = take_edge_break(mut row.children[ci], mut p.style_pool, false, 0u32) }
+        let cell = row.children[ci].rect
+        if starts { before = merge_break_values(before, take_cell_break(mut row.children[ci], cell.y + cell.h, mut p.style_pool, true)) }
+        if ends {
+            let bottom = row.rect.y + row.rect.h
+            if cell.y + cell.h > bottom + 1.0 && !row.children[ci].children.is_empty() {
+                // A cell that goes on in the next rows: its content counts as if it were at the top.
+                let e = p.edge_pool.edges[row.children[ci].edges_id.to_u64()]
+                bottom += f64_max(0.0, row.children[ci].children[0].rect.y - cell.y - e.border.top - e.padding.top)
+            }
+            after = take_cell_break(mut row.children[ci], bottom, mut p.style_pool, false)
+        }
         if row.children.len() > 1u64 && is_forced_break(after) {
             cell_ends.push((ri, ci, after))
             after = BreakValue.Auto
