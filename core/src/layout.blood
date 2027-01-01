@@ -1653,6 +1653,7 @@ priv fn counters_apply_ops(mut state: LayoutState, resets: [CounterOp], incremen
 //   and its `::before`/`::after` pseudo-elements.
 priv fn counters_enter_node(mut state: LayoutState, s: ComputedStyle, node_id: u32) -> u32 {
     let prev_depth = state.counter_depth
+    if is_anonymous_node(state.dom, node_id) { return prev_depth }
     if !s.counter_reset.is_empty() || !s.counter_increment.is_empty() || !s.counter_set.is_empty() {
         counters_apply_ops(mut state, s.counter_reset.view_of(), s.counter_increment.view_of(), s.counter_set.view_of(), prev_depth)
     }
@@ -2295,8 +2296,10 @@ priv fn eval_target_counter_stack_at(
                 return vals
             }
         }
-        scope_depth += 1u32
-        work.push((nid, 1u8))
+        if !is_anonymous_node(dom, nid) {
+            scope_depth += 1u32
+            work.push((nid, 1u8))
+        }
         let kids: Vec<u32> = []
         let cid = dom.first_child(nid)
         while cid != DOM_NONE {
@@ -28170,10 +28173,18 @@ priv fn siblings_on_line(state: LayoutState, first: u32, parent_sid: u32) -> (u3
     (sib, has_text || inline_count > 1u64 || inline_count == 1u64 && float_count > 0u64)
 }
 
-// Lays out the siblings from `first` up to `end` as one anonymous block, which has a node of its own for so long.
+// The node of an anonymous block has no tag. It doesn't count as an element for counters.
+priv fn is_anonymous_node(dom: DomTree, node_id: u32) -> bool {
+    let n = dom.nodes[node_id.to_u64()]
+    n.kind == NodeKind.Element && n.tag_id == 0u16
+}
+
+// Lays out the siblings from `first` up to `end` as one anonymous block. For so long it has a node of its own
+// in their place, after `prev`.
 priv fn layout_anonymous_block_into(
     mut state: LayoutState,
     mut fonts: FontRegistry,
+    prev: u32,
     first: u32,
     end: u32,
     parent_id: u32,
@@ -28184,6 +28195,7 @@ priv fn layout_anonymous_block_into(
     let last = first
     while state.dom.next_sibling(last) != end { last = state.dom.next_sibling(last) }
     let node_id = state.dom.nodes.len()
+    let node = node_id.to_u32()
     let st = state.styled.pool.get(anonymous_item_style(mut state, state.styled.node_style_id(parent_id)))
     // The siblings after it are laid out without its floats, so it is as tall as they are.
     st.display = Display.FlowRoot
@@ -28191,7 +28203,7 @@ priv fn layout_anonymous_block_into(
     state.dom.nodes.push(DomNode {
         parent: parent_id
         first_child: first
-        next_sibling: DOM_NONE
+        next_sibling: end
         data_start: 0u32
         data_len: 0u32
         tag_id: 0u16
@@ -28199,8 +28211,10 @@ priv fn layout_anonymous_block_into(
         is_svg: false
     })
     state.dom.nodes[last.to_u64()].next_sibling = DOM_NONE
+    if prev == DOM_NONE { state.dom.nodes[parent_id.to_u64()].first_child = node } else { state.dom.nodes[prev.to_u64()].next_sibling = node }
     let first_new = out.len()
-    layout_element_into(mut state, mut fonts, node_id.to_u32(), avail_w, avail_h, "", .None, mut out)
+    layout_element_into(mut state, mut fonts, node, avail_w, avail_h, "", .None, mut out)
+    if prev == DOM_NONE { state.dom.nodes[parent_id.to_u64()].first_child = first } else { state.dom.nodes[prev.to_u64()].next_sibling = first }
     state.dom.nodes[last.to_u64()].next_sibling = end
     state.dom.nodes.truncate(node_id)
     state.styled.node_style.truncate(node_id)
@@ -28208,12 +28222,12 @@ priv fn layout_anonymous_block_into(
     if out.len() > first_new && out[first_new].children.is_empty() && out[first_new].rect.h == 0.0 { out.truncate(first_new) }
 }
 
-// Lays out the siblings from `first` on that are parsed after `min_node_id`, each in its own box.
+// Lays out the children of `parent_id` after `prev` (all if that is none) that are parsed after `min_node_id`, each in its own box.
 // Text and inline elements between two blocks share an anonymous one.
 priv fn layout_siblings_into(
     mut state: LayoutState,
     mut fonts: FontRegistry,
-    first: u32,
+    move prev: u32,
     min_node_id: u32,
     parent_id: u32,
     avail_w: f64,
@@ -28221,12 +28235,15 @@ priv fn layout_siblings_into(
     mut out: Vec<LayoutBox>,
 ) -> () {
     let parent_sid = state.styled.node_style_id(parent_id)
-    let sib = first
-    while sib != DOM_NONE && sib < min_node_id { sib = state.dom.next_sibling(sib) }
+    let sib = if prev == DOM_NONE { state.dom.first_child(parent_id) } else { state.dom.next_sibling(prev) }
+    while sib != DOM_NONE && sib < min_node_id {
+        prev = sib
+        sib = state.dom.next_sibling(sib)
+    }
     while sib != DOM_NONE {
         let (end, share_block) = siblings_on_line(state, sib, parent_sid)
         if share_block {
-            layout_anonymous_block_into(mut state, mut fonts, sib, end, parent_id, avail_w, avail_h, mut out)
+            layout_anonymous_block_into(mut state, mut fonts, prev, sib, end, parent_id, avail_w, avail_h, mut out)
         } else {
             while sib != end {
                 layout_sibling_into(mut state, mut fonts, sib, avail_w, avail_h, mut out)
@@ -28235,6 +28252,7 @@ priv fn layout_siblings_into(
         }
         if end == DOM_NONE { break }
         layout_sibling_into(mut state, mut fonts, end, avail_w, avail_h, mut out)
+        prev = end
         sib = state.dom.next_sibling(end)
     }
 }
@@ -28298,8 +28316,7 @@ pub fn lazy_layout_block_batch(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
-    let first = state.dom.first_child(body_id)
-    layout_siblings_into(mut state, mut fonts, first, min_node_id, body_id, content_w, content_h, mut out)
+    layout_siblings_into(mut state, mut fonts, DOM_NONE, min_node_id, body_id, content_w, content_h, mut out)
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
     )
@@ -28427,8 +28444,7 @@ pub fn lazy_table_layout_eof_tail_wrapped(
             } else {
                 state.initial_cb.w
             }
-            let first = state.dom.next_sibling(cur_anchor)
-            layout_siblings_into(mut state, mut fonts, first, min_node_id, par_opt ?? DOM_NONE, lvl_w, content_h, mut level_boxes)
+            layout_siblings_into(mut state, mut fonts, cur_anchor, min_node_id, par_opt ?? DOM_NONE, lvl_w, content_h, mut level_boxes)
             // An ancestor without a box has no level of its own.
             if par_opt is .Some(box_id) && state.styled.pool.styles[state.styled.node_style_id(box_id).to_u64()].display == Display.Contents {
                 cur_anchor = box_id

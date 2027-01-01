@@ -3881,7 +3881,7 @@ test "what follows a streamed table is placed as after a short one" {
     // 20 rows fit on a page, so the last row is at the same height.
     let short = engine_test_rows(90u64)
     let long = engine_test_rows(130u64)
-    let words: [str] = ["LOOSE", "BOLD", "TAIL", "PARA", "MADE"]
+    let words: [str] = ["LOOSE", "BOLD", "TAIL", "PARA", "MADE", "G"]
     for (css, start, end) in [
         ("", "", "LOOSE<b>BOLD</b>TAIL<p>PARA</p>"),
         ("", "", "<p>PARA</p>LOOSE<br>TAIL"),
@@ -3896,6 +3896,9 @@ test "what follows a streamed table is placed as after a short one" {
         ("main{white-space:pre}", "<main>", "\n\n<p>PARA</p></main>"),
         ("main::after{content:'MADE';display:block;margin-top:5pt}", "<main>", "<p>PARA</p></main>"),
         ("section{display:contents}", "<section>", "<p>PARA</p></section><p>TAIL</p>"),
+        // Inline elements that share a line count as if they had no box around them.
+        ("i{counter-reset:n 7}p::before{content:counter(n,upper-alpha)}", "", "<i>LOOSE</i><b>BOLD</b><p></p>TAIL"),
+        ("p{counter-increment:n 7}i::before{content:target-counter('#x',n,upper-alpha)}", "", "<i></i><b>BOLD</b><p id='x'>PARA</p>"),
     ] {
         let (expected, _) = engine_test_places(css, "$start<table>$short</table>$end", words)
         let (found, _) = engine_test_places(css, "$start<table>$long</table>$end", words)
@@ -3989,6 +3992,21 @@ test "what follows a streamed table is placed as after a short one if the pages 
             }
         }
     }
+    // Margins next to each other count once: the text needs one line there.
+    let css = "@page:right{size:180pt 240pt}table{margin-bottom:50pt}p{margin-top:50pt;text-align:right}"
+    let (places, _) = engine_test_places(css, "<table>${engine_test_rows(150u64)}</table><p><b>LOOSE</b> ${engine_test_rows(8u64, "word ")}<b>TAIL</b></p>", ["LOOSE", "TAIL"])
+    assert places[0][0].1 == places[1][0].1
+    // It is measured as placed, and warned about once.
+    opts.measure_attr = "data-m"
+    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300px 240px;margin:20px}@page:right{size:180px 240px}body{margin:0;font:8px/10px sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}</style></head><body><main data-m='main'><table>${engine_test_rows(150u64)}</table><p data-m='p'>A<img src='data:image/png;base64,AA=='></p></main></body></html>", opts)
+    assert res.warnings.len() == 1u64 && res.measurements.len() == 2u64
+    assert res.measurements[1].page == 8u32 && std.f64.abs(res.measurements[1].rect.w - 260.0) < 0.1
+    // A narrow page further on counts too.
+    let (numbered, _) = engine_test_places(
+        "@page:nth(12){size:180pt 240pt}p{break-before:page;text-align:right}",
+        "<table>${engine_test_rows(150u64)}</table><p>A</p><p>B</p><p>C</p><p>TAIL</p>", ["TAIL"],
+    )
+    assert numbered[0].len() == 1u64 && numbered[0][0].0 < 160.0
 }
 
 test "phase1a streamed table with opacity gradients blend modes and svg header template never falls back" {

@@ -3922,14 +3922,25 @@ priv fn Paginator.wrapper_widths(p: Paginator, wrappers: [OpenWrapperFrame], pag
     widths
 }
 
-// The widths for content of this page and the next left and right ones, with its name or without one
+// The widths for content of this page and the next left and right ones, with its name or without one. Pages
+// that `:nth()` picks count too, as far as the first two that each rule matches.
 priv fn Paginator.next_page_widths(p: Paginator) -> Vec<f64> {
     let cur = p.pages[p.cur_page.to_u64()]
-    let widths = [cur.content_w]
+    let widths: Vec<f64> = [cur.content_w]
     if p.pages_alike { return widths }
+    let last: u32 = 2u32
+    for pr in p.sheet.page_rules {
+        if !pr.has_nth { continue }
+        let n = pr.nth_b.to_i64() - p.cur_page.to_i64()
+        if n < 0i64 { n = 0i64 }
+        if pr.nth_a > 0 { n += 2i64 * pr.nth_a.to_i64() }
+        if n > 200i64 { n = 200i64 }
+        if n > last.to_i64() { last = n.to_u32() }
+    }
     for name in [p.cur_page_name.clone(), ""] {
-        for n in 1u32..3u32 {
-            let next = new_page_builder_named(p.sheet, p.options, p.cur_page + n, name, false, p.root_dir, cur.print_scale)
+        for n in 1u32..last + 1u32 {
+            let group_page = if name == p.cur_page_name { p.page_group_index + n } else { 0u32 }
+            let next = new_page_builder_named(p.sheet, p.options, p.cur_page + n, name, false, p.root_dir, cur.print_scale, group_page)
             widths.push(next.content_w)
         }
     }
@@ -15965,9 +15976,7 @@ priv fn sync_rescaled_table_measure(
 }
 
 // All rows are placed: what follows them in the table, and the boxes around it, get their final sizes.
-priv fn sess_measure_tail(
-    mut sess: StreamingPaginatorSession, extra_footers: [LayoutBox], trailing_levels: [Vec<LayoutBox>], fonts: FontRegistry,
-) -> () {
+priv fn sess_measure_table_end(mut sess: StreamingPaginatorSession, extra_footers: [LayoutBox], fonts: FontRegistry) -> () {
     for f in extra_footers { sess.p.measure_box(f, fonts) }
     if sess_pop_growing(mut sess) is .Some(g) {
         let e = sess.p.edge_pool.edges[g.shell.edges_id.to_u64()]
@@ -16000,13 +16009,14 @@ priv fn sess_measure_tail(
         g.margin_neg = f64_min(0.0, e.margin.bottom)
         sess_close_growing(mut sess, g)
     }
-    for lvl in 0..trailing_levels.len() {
-        // The boxes that follow in a level are the last in it: they come after what is inside.
-        let level = if sess.growing.is_empty() { 0u64 } else { sess.growing.len() - 1u64 }
-        for b in trailing_levels[lvl] { sess_measure_child(mut sess, b, level, fonts) }
-        sess_finish_growing_block(mut sess)
-    }
-    while !sess.growing.is_empty() { sess_finish_growing_block(mut sess) }
+}
+
+// Measures what follows in the innermost open box, and that box.
+priv fn sess_measure_level(mut sess: StreamingPaginatorSession, boxes: [LayoutBox], fonts: FontRegistry) -> () {
+    // They are the last in it: they come after what is inside.
+    let level = if sess.growing.is_empty() { 0u64 } else { sess.growing.len() - 1u64 }
+    for b in boxes { sess_measure_child(mut sess, b, level, fonts) }
+    sess_finish_growing_block(mut sess)
 }
 
 priv fn sess_pop_growing(mut sess: StreamingPaginatorSession) -> Option<GrowingBox> {
@@ -16247,6 +16257,12 @@ priv fn streaming_advance_child_gap(
     }
 }
 
+priv fn collapsed_margin(above: f64, below: f64) -> f64 {
+    if above >= 0.0 && below >= 0.0 { f64_max(above, below) }
+    else if above <= 0.0 && below <= 0.0 { f64_min(above, below) }
+    else { above + below }
+}
+
 // Place boxes in the flow, after the pending break and the collapsed margin.
 priv fn sess_place_flow_boxes(
     mut sess: StreamingPaginatorSession,
@@ -16276,9 +16292,7 @@ priv fn sess_place_flow_boxes(
                 brk_after = BreakValue.Auto
             }
             let m = box_margin(tb, sess.p.edge_pool)
-            let gap = if prev_mb >= 0.0 && m.top >= 0.0 { f64_max(prev_mb, m.top) }
-                else if prev_mb <= 0.0 && m.top <= 0.0 { f64_min(prev_mb, m.top) }
-                else { prev_mb + m.top }
+            let gap = collapsed_margin(prev_mb, m.top)
             if !sess.p.page_is_empty {
                 if gap > 0.0 && gap <= sess.p.remaining_h() { sess.p.cursor_y = sess.p.cursor_y + gap }
                 else if gap > 0.0 { sess.p.advance_page() }
@@ -17620,23 +17634,34 @@ pub fn StreamingPaginatorSession.layout_tail_here(
     let page_w = sess.p.pages[sess.p.cur_page.to_u64()].content_w
     if page_w - narrow_w <= 0.5 || sess.tail_has_late { return }
     sess.tail_page_w = page_w
+    let warned = if sess.p.lazy_ctx is .Some(lazy) { lazy.warnings.len() } else { 0u64 }
     let (_, levels, _) = sess.layout_tail(tbody_id, min_node_id, content_w, content_h, mut images, mut fonts)
+    // The first layout has given its warnings already.
+    if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+        lazy.warnings.truncate(warned)
+        sess.p.lazy_ctx = .Some(move lazy)
+    }
     sess.tail_here = move levels
     sess.tail_here_w = page_w
     sess.tail_page_w = narrow_w
     sess.protect_eof_tail()
 }
 
-// Whether the boxes end on this page if they come next, `gap` below the last one.
-priv fn Paginator.ends_here(p: Paginator, boxes: [LayoutBox], gap: f64) -> bool {
-    let room = p.remaining_h() - f64_max(0.0, gap)
+// Whether the boxes end on this page if they come next, after a box with the bottom margin `prev_mb`.
+priv fn Paginator.ends_here(p: Paginator, boxes: [LayoutBox], move prev_mb: f64) -> bool {
+    let room = p.remaining_h()
     for b in boxes {
+        let pos = p.style_pool.styles[b.style_id.to_u64()].position
+        if pos == Position.Absolute || pos == Position.Fixed { continue }
         let m = box_margin(b, p.edge_pool)
-        room -= f64_max(0.0, m.top)
-        if b.rect.h > room || inflow_overflow_bottom(b, p.style_pool, 0u32) > b.rect.y + room + FIT_SLACK || subtree_has_forced_break_depth(b, p.style_pool, p.cur_page_name, 0u32) {
+        room -= collapsed_margin(prev_mb, m.top)
+        if inflow_overflow_bottom(b, p.style_pool, 0u32) > b.rect.y + room + FIT_SLACK
+            || subtree_has_forced_break_depth(b, p.style_pool, p.cur_page_name, 0u32)
+        {
             return false
         }
-        room -= b.rect.h + f64_max(0.0, m.bottom)
+        room -= b.rect.h
+        prev_mb = m.bottom
     }
     true
 }
@@ -17735,7 +17760,7 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
     mut fonts: FontRegistry,
     mut images: Vec<DecodedImage>,
 ) -> () {
-    sess_measure_tail(mut sess, extra_footers.view_of(), trailing_levels.view_of(), fonts)
+    sess_measure_table_end(mut sess, extra_footers.view_of(), fonts)
     for ef in move extra_footers {
         if sess.row_dx != 0.0 {
             shift_box_tree_pools(mut ef, sess.row_dx, 0.0, mut sess.p.run_pool, mut sess.p.extras)
@@ -17803,7 +17828,10 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
                 eof_trails = std.mem.take(mut sess.tail_here[lvl])
                 sess.p.laid_page_w = sess.tail_here_w
             }
+            sess_measure_level(mut sess, eof_trails.view_of(), fonts)
             sess_place_flow_boxes(mut sess, move eof_trails, eof_x, mut prev_mb, mut brk_after, mut fonts, images.view_of())
+        } else {
+            sess_finish_growing_block(mut sess)
         }
         // Laid out with the first rows: only content that the wrapper generates at its end.
         let end_content = std.mem.take(mut wf.trailing_boxes)
@@ -17820,6 +17848,7 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
         prev_mb = if lvl + 1u64 < n_wrap { f64_max(prev_mb, wf_mb) } else { wf_mb }
         lvl += 1u64
     }
+    while !sess.growing.is_empty() { sess_finish_growing_block(mut sess) }
 
     sess_finalize_pages_and_free_pools(mut sess, mut fonts, mut images)
 }
