@@ -36,6 +36,8 @@ pub struct LazyTableSection {
     dropped_rows: u64 = 0u64
     // The rows that count and can still be laid out again, with the counters before them
     row_counters: Vec<(u64, Vec<CounterEntry>)> = []
+    // Counters from outside the table are at this depth at most
+    counter_depth: u32 = 0u32
     // Height of the rows after the laid out ones that `break-*: avoid` ties to the last of them
     tied_h: f64 = 0.0
     // No rows follow those that are loaded
@@ -27137,11 +27139,10 @@ priv fn ensure_lazy_batch_collapsed_grid(
     }
     let rows_tmp = std.mem.take(mut lazy.sections[sec_idx].rows)
     let t_sid = lazy.sections[sec_idx].table_sid
-    let tbl_style = if t_sid.to_u64() < state.styled.pool.styles.len() {
-        state.styled.pool.styles[t_sid.to_u64()]
-    } else {
-        state.styled.pool.styles[0]
-    }
+    let tbl_style = state.styled.pool.get(if t_sid.to_u64() < state.styled.pool.styles.len() { t_sid } else { 0u32 })
+    // The edges of the table aren't between its row groups.
+    if lazy.sections[sec_idx].has_prev_sec { tbl_style.border_top = BorderSide.none() }
+    if lazy.sections[sec_idx].has_next_sec { tbl_style.border_bottom = BorderSide.none() }
     let one_sec: Vec<TableSectionInfo> = [TableSectionInfo {
         kind: BoxKind.TableBodyGroup
         node_id: .None
@@ -27651,37 +27652,32 @@ priv fn start_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u6
         sec.row_counters.truncate(at)
     }
     let before = counters_to_keep(state.counters.view_of())
-    state.counter_depth = 1u32
+    state.counter_depth = sec.counter_depth + 1u32
     let st = state.styled.pool.styles[state.styled.node_style_id(sec.rows[ri].node_id).to_u64()]
-    if !st.counter_reset.is_empty() { counters_apply_ops(mut state, st.counter_reset.view_of(), [], [], 1u32) }
+    if !st.counter_reset.is_empty() { counters_apply_ops(mut state, st.counter_reset.view_of(), [], [], sec.counter_depth + 1u32) }
     before
 }
 
-// Ends the counters that the row or its cells reset. Those that cells only raise go on in the next row.
+// Ends what the row reset, and keeps the counters before it for as long as it can be laid out again.
 priv fn end_lazy_row(mut state: LayoutState, mut sec: LazyTableSection, ri: u64, move before: Vec<CounterEntry>) {
-    state.counter_depth = 0u32
     if before.is_empty() && state.counters.is_empty() { return }
-    let kept: Vec<CounterEntry> = []
-    for c in state.counters {
-        let ends = false
-        if c.scope_depth > 0u32 {
-            ends = node_resets(state, sec.rows[ri].node_id, c.name)
-            for cell in sec.rows[ri].cells { ends = ends || (!cell.is_anon && node_resets(state, cell.node_id, c.name)) }
-        }
-        if !ends { kept.push(CounterEntry { name: c.name.clone(), value: c.value, scope_depth: 0u32 }) }
-    }
-    state.counters = move kept
+    end_inner_counters(mut state, sec.counter_depth)
     let gone: u64 = 0u64
     while gone < sec.row_counters.len() && sec.row_counters[gone].0 < sec.dropped_rows { gone += 1u64 }
     if gone > 0u64 { sec.row_counters = sec.row_counters[gone..sec.row_counters.len()].to_vec() }
     sec.row_counters.push((ri, move before))
 }
 
-priv fn node_resets(state: LayoutState, node_id: u32, name: str) -> bool {
-    for op in state.styled.pool.styles[state.styled.node_style_id(node_id).to_u64()].counter_reset {
-        if op.name == name { return true }
+// A counter that was reset in a row hides the one from outside the table until the row ends. One that isn't known
+// outside goes on in the next row.
+priv fn end_inner_counters(mut state: LayoutState, outer_depth: u32) {
+    let kept: Vec<CounterEntry> = []
+    for c in state.counters {
+        let hides = false
+        for o in state.counters { hides = hides || (o.scope_depth <= outer_depth && c.scope_depth > outer_depth && o.name == c.name) }
+        if !hides { kept.push(c.clone()) }
     }
-    false
+    state.counters = move kept
 }
 
 // Lay out a page-worth of lazy table rows in ONE LayoutState unpack/repack (40x fewer swaps!).
@@ -28514,6 +28510,7 @@ pub fn lazy_table_layout_groups(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
     state.counters = lazy.counters.clone()
+    state.counter_depth = lazy.sections[sec_idx].counter_depth + 1u32
     for g in groups {
         let tr_ids: Vec<u32> = []
         let tr = state.dom.first_child(g.node_id)
@@ -28560,6 +28557,7 @@ pub fn lazy_table_layout_groups(
         )
         push_box(mut boxes, move b)
     }
+    end_inner_counters(mut state, lazy.sections[sec_idx].counter_depth)
     lazy.counters = counters_to_keep(state.counters.view_of())
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
@@ -28587,6 +28585,9 @@ pub fn lazy_layout_tail_levels(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
     state.counters = lazy.counters.clone()
+    let depth = if lazy.sections.is_empty() { 0u32 } else { lazy.sections[lazy.sections.len() - 1u64].counter_depth }
+    state.counter_depth = depth + 1u32
+    counters_exit_node(mut state, depth)
     let cur_anchor = state.dom.node_parent(tbody_id) ?? DOM_NONE
     let lvl: u64 = 0u64
     let level_boxes: Vec<LayoutBox> = []
@@ -28612,6 +28613,7 @@ pub fn lazy_layout_tail_levels(
         }
         cur_anchor = par_id
         lvl += 1u64
+        if state.counter_depth > 0u32 { counters_exit_node(mut state, state.counter_depth - 1u32) }
     }
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
@@ -28775,6 +28777,9 @@ priv fn layout_table_section(
         let next_top_v: Vec<BorderSide> = Vec.with_capacity<BorderSide>(next_sec_top.len())
         for i in 0..next_sec_top.len() { next_top_v.push(next_sec_top[i]) }
         let lazy_idx = state.lazy_sections.len().to_u32()
+        let outer = state.counters.clone()
+        let depth = state.counter_depth
+        counters_apply_ops(mut state, state.styled.pool.styles[table_sid.to_u64()].counter_reset.view_of(), [], [], depth)
         state.lazy_sections.push(LazyTableSection {
             rows: move sec.rows
             col_x: move col_x_v
@@ -28802,7 +28807,10 @@ priv fn layout_table_section(
             inherited_href: inherited_href.clone()
             row_x
             tbody_bg
+            row_counters: [(0u64, counters_to_keep(state.counters.view_of()))]
+            counter_depth: depth
         })
+        state.counters = move outer
         let est_h = lazy_section_estimate(n_rows)
         let placeholder = make_layout_box(
             BoxKind.TableBodyGroup,
