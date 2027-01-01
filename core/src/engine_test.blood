@@ -4001,6 +4001,32 @@ test "the row groups after a streamed one go on as after a short one" {
     }
 }
 
+// The areas, gradients and shapes that are painted on the pages with the text LOOSE
+priv fn engine_test_painted(body: str) -> Vec<str> {
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td{padding:0;width:50pt}</style></head><body>$body</body></html>", opts)
+    let out: Vec<str> = []
+    for part in std.text.from_utf8_lossy(res.pdf_bytes.view_of()).split("endstream") {
+        if !part.contains("(LOOSE)") { continue }
+        for line in part.split("\n") {
+            if line.ends_with(" re") || line.ends_with(" sh") || line.ends_with(" l") { out.push(line.clone()) }
+        }
+    }
+    out
+}
+
+test "a row group after a streamed one has its gradient or image as after a short one" {
+    let svg = "url(&quot;data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='30'%3E%3Crect width='20' height='15' fill='red'/%3E%3C/svg%3E&quot;)"
+    // The second one goes on on the next page.
+    for (bg, short, n) in [("linear-gradient(#f00,#00f)", 10u64, 4u64), (svg, 90u64, 30u64)] {
+        let group = "<tbody style=\"background:$bg\">${engine_test_rows(n, "<tr><td>LOOSE</td></tr>")}</tbody>"
+        let expected = engine_test_painted("<table>${engine_test_rows(short)}$group</table>")
+        let found = engine_test_painted("<table>${engine_test_rows(130u64)}$group</table>")
+        assert found == expected && found.len() > n
+    }
+}
+
 test "the footnote counter in and after a streamed table is the one of its page and element" {
     let css = ".f{float:footnote}.n::before{content:counter(footnote,upper-alpha)}"
     let count = "<tr><td class='n'></td></tr>"

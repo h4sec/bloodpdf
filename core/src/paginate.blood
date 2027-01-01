@@ -8747,6 +8747,21 @@ priv fn clip_active_rowspans_for_break(
     }
 }
 
+// The background of a row group, which is painted into the cells of its rows
+priv fn row_group_bg_layer(p: Paginator, group: LayoutBox) -> Option<TablePartBgLayer> {
+    let st = p.style_pool.styles[group.style_id.to_u64()]
+    let has_tiles = group.extra_id != BOX_EXTRA_NONE
+        && group.extra_id.to_u64() < p.extras.len()
+        && !p.extras[group.extra_id.to_u64()].background_tiles.is_empty()
+    if st.background_color.is_transparent() && st.background_gradient.is_none() && st.background_radial_gradient.is_none() && !has_tiles {
+        return .None
+    }
+    .Some(TablePartBgLayer {
+        style_id: group.style_id, rect: group.rect, origin: group.rect
+        extra_id: if has_tiles { group.extra_id } else { BOX_EXTRA_NONE }
+    })
+}
+
 priv fn Paginator.place_table(
     mut p: Paginator,
     move table: LayoutBox,
@@ -8787,13 +8802,6 @@ priv fn Paginator.place_table(
         } else if child.kind == BoxKind.TableBodyGroup {
             let csid = child.style_id.to_u64()
             let cst = p.style_pool.styles[csid]
-            let tbody_has_tiles = child.extra_id != BOX_EXTRA_NONE
-                && child.extra_id.to_u64() < p.extras.len()
-                && !p.extras[child.extra_id.to_u64()].background_tiles.is_empty()
-            let tbody_has_bg = !cst.background_color.is_transparent()
-                || cst.background_gradient.is_some()
-                || cst.background_radial_gradient.is_some()
-                || tbody_has_tiles
             let inherited_col_layers: Vec<TablePartBgLayer> = if child.extra_id != BOX_EXTRA_NONE
                 && child.extra_id.to_u64() < p.extras.len()
             {
@@ -8801,16 +8809,7 @@ priv fn Paginator.place_table(
             } else {
                 []
             }
-            if tbody_has_bg {
-                inherited_col_layers.push(TablePartBgLayer {
-                    style_id: child.style_id
-                    rect: child.rect
-                    origin: child.rect
-                    col_start: 0u32
-                    col_end: 0xFFFF_FFFFu32
-                    extra_id: if tbody_has_tiles { child.extra_id } else { BOX_EXTRA_NONE }
-                })
-            }
+            if row_group_bg_layer(p, child) is .Some(layer) { inherited_col_layers.push(move layer) }
             let tbody_avoid = cst.break_inside == BreakValue.Avoid
             let tbody_brk_before = merge_break_values(pending_brk_before, cst.break_before)
             let tbody_brk_after = cst.break_after
@@ -15708,6 +15707,8 @@ pub struct StreamingPaginatorSession {
     priv sec_idx: u64
     priv tbody_bg: Color
     priv tbody_brk_after: BreakValue
+    // The gradient or image of the row group for each of its rows, with the row at the top
+    priv tbody_layers: Vec<TablePartBgLayer> = []
     priv last_bg_in: u32
     priv last_bg_out: u32
     priv overlay_cursor: u64
@@ -17334,6 +17335,17 @@ priv fn sess_place_earlier_body(
     }
 }
 
+priv fn StreamingPaginatorSession.apply_tbody_bg(mut sess: StreamingPaginatorSession, mut row: LayoutBox, ri: u64) -> () {
+    place_table_apply_tbody_bg(mut sess.p, mut row, sess.tbody_bg, mut sess.last_bg_in, mut sess.last_bg_out)
+    if ri < sess.tbody_layers.len() {
+        let layer = sess.tbody_layers[ri].clone()
+        layer.rect.y += row.rect.y
+        layer.origin.y += row.rect.y
+        let eidx = box_extra_ensure(mut row, mut sess.p.extras)
+        sess.p.extras[eidx].table_part_bgs.push(move layer)
+    }
+}
+
 priv fn StreamingPaginatorSession.stream_loaded_rows_from(
     mut sess: StreamingPaginatorSession,
     // Rows that are laid out already
@@ -17407,7 +17419,7 @@ priv fn StreamingPaginatorSession.stream_loaded_rows_from(
             if !in_chain && chain_end == batch_n { keep_h += tied_h }
             let max_keep_h = if chain_end > bi + keep_count || tied_h > 0.0 { tied_room } else { sess.p.page_content_h() }
             let row = std.mem.replace(mut batch_rows[bi], empty_box_sid(BoxKind.TableRow, 0u32))
-            place_table_apply_tbody_bg(mut sess.p, mut row, sess.tbody_bg, mut sess.last_bg_in, mut sess.last_bg_out)
+            sess.apply_tbody_bg(mut row, cur_ri)
             let row_sid = row.style_id.to_u64()
             let row_brk_before = sess.p.style_pool.styles[row_sid].break_before
             let row_brk_after = sess.p.style_pool.styles[row_sid].break_after
@@ -17452,7 +17464,7 @@ priv fn StreamingPaginatorSession.stream_loaded_rows_from(
                     }
                     let _ = sess_flush_late_positioned(mut sess, mut fonts, images.view_of())
                     row = move fresh_row
-                    place_table_apply_tbody_bg(mut sess.p, mut row, sess.tbody_bg, mut sess.last_bg_in, mut sess.last_bg_out)
+                    sess.apply_tbody_bg(mut row, cur_ri)
                 }
             }
 
@@ -17662,8 +17674,25 @@ pub fn StreamingPaginatorSession.stream_table_end(
             lazy_table_end_group(mut lazy, sess.sec_idx)
             sess.p.lazy_ctx = .Some(move lazy)
         }
-        let keep = st.break_inside == BreakValue.Avoid
-        let row_hs = if has_own_height(st) { sess.measure_rows(groups[gi..gi + 1u64], mut images, mut fonts) } else { [] }
+        let (keep, own_h) = (st.break_inside == BreakValue.Avoid, has_own_height(st))
+        let row_hs: Vec<f64> = []
+        sess.tbody_layers = []
+        let has_image = st.background_gradient.is_some() || st.background_radial_gradient.is_some()
+            || !st.background_image_url.is_empty() || !st.additional_backgrounds.is_empty()
+        if has_image || own_h {
+            for b in sess.measure_groups(groups[gi..gi + 1u64], mut images, mut fonts) {
+                let layer = row_group_bg_layer(sess.p, b)
+                for row in b.children {
+                    if own_h { row_hs.push(row.rect.h) }
+                    if has_image && layer is .Some(l) {
+                        let rl = l.clone()
+                        rl.rect.y -= row.rect.y
+                        rl.origin.y -= row.rect.y
+                        sess.tbody_layers.push(move rl)
+                    }
+                }
+            }
+        }
         if sess.take_lazy_dom_and_styles() is .Some((dom, node_style, before, after)) {
             if keep || !row_hs.is_empty() {
                 let ri = 0u64
@@ -17683,7 +17712,7 @@ pub fn StreamingPaginatorSession.stream_table_end(
             last_bot = sess.load_batch(move dom, move node_style, move before, move after, groups[gi].node_id, move last_bot, [], true)
         }
         sess.note_next_group(groups.view_of(), gi + 1u64)
-        sess.tbody_bg = bg
+        sess.tbody_bg = if sess.tbody_layers.is_empty() { bg } else { Color.transparent() }
         sess.last_bg_in = 0xFFFF_FFFFu32
         sess.last_bg_out = 0xFFFF_FFFFu32
         if is_forced_break(brk_before) && !sess.p.page_limit_hit && sess_can_break_here(sess) {
@@ -17701,20 +17730,17 @@ priv fn has_own_height(st: ComputedStyle) -> bool {
     (st.height.kind == LengthKind.Pt && st.height.value > 0.0) || (st.min_height.kind == LengthKind.Pt && st.min_height.value > 0.0)
 }
 
-// The heights of the rows with the height of their row group shared out over them
-priv fn StreamingPaginatorSession.measure_rows(
-    mut sess: StreamingPaginatorSession, group: [LateRowGroup], mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
-) -> Vec<f64> {
+// Lays out row groups only for the places and heights of their rows.
+priv fn StreamingPaginatorSession.measure_groups(
+    mut sess: StreamingPaginatorSession, groups: [LateRowGroup], mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
+) -> Vec<LayoutBox> {
     let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
-    let hs: Vec<f64> = []
-    for b in sess.layout_groups(group, mut images, mut fonts) {
-        for row in b.children { hs.push(row.rect.h) }
-    }
+    let boxes = sess.layout_groups(groups, mut images, mut fonts)
     if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
         lazy_drop_late(mut lazy, late_mark)
         sess.p.lazy_ctx = .Some(move lazy)
     }
-    hs
+    boxes
 }
 
 // Gives the rows that are loaded the border of the row group after them.
