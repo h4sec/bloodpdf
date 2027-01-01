@@ -3988,9 +3988,15 @@ test "the row groups after a streamed one go on as after a short one" {
         // The height of a row group is shared out over its rows.
         (".a{height:100pt}", "<tbody class='a'>$two$two</tbody>"),
         (".a{min-height:300pt}", "<tbody class='a'>$two<tr style='display:none'><td>x</td></tr>$two</tbody>"),
+        // Rows with a height of their own keep it.
+        (".a{height:100pt}.a tr:first-child{height:20pt}", "<tbody class='a'>$two$two</tbody>"),
+        (".a{height:100pt}.a tr:first-child{height:20pt}", "<tfoot class='a'>$two$two</tfoot>"),
         (".a tr{display:flex}", "<tbody class='a'>$two$two</tbody>"),
+        // Cells out of the flow take no column.
+        ("", "<tbody><tr><td style='position:absolute'>x</td><td>LOOSE</td><td>BOLD</td></tr><tr><td style='position:fixed' rowspan='3'>x</td><td>LOOSE</td><td>BOLD</td></tr></tbody>"),
         // A cell doesn't reach into the next row group.
         ("", "<tbody><tr><td rowspan='4'>x</td><td>y</td></tr></tbody><tbody>$two$two</tbody>"),
+        ("", "<tr><td style='position:absolute' rowspan='2'>x</td><td>LOOSE</td><td>BOLD</td></tr>$two"),
     ] {
         // The columns of a long table are as wide as its first rows need.
         let css = "td{width:50pt}$css"
@@ -4002,10 +4008,10 @@ test "the row groups after a streamed one go on as after a short one" {
 }
 
 // The areas, gradients and shapes that are painted on the pages with the text LOOSE
-priv fn engine_test_painted(body: str) -> Vec<str> {
+priv fn engine_test_painted(body: str, css: str = "") -> Vec<str> {
     let opts = RenderOptions.default()
     opts.compress = false
-    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td{padding:0;width:50pt}</style></head><body>$body</body></html>", opts)
+    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td{padding:0;width:50pt}$css</style></head><body>$body</body></html>", opts)
     let out: Vec<str> = []
     for part in std.text.from_utf8_lossy(res.pdf_bytes.view_of()).split("endstream") {
         if !part.contains("(LOOSE)") { continue }
@@ -4025,6 +4031,12 @@ test "a row group after a streamed one has its gradient or image as after a shor
         let found = engine_test_painted("<table>${engine_test_rows(130u64)}$group</table>")
         assert found == expected && found.len() > n
     }
+    // After a forced break, the group is as wide and as high as on a page of its own.
+    let css = "table{width:100%}td{width:auto}.a{break-before:page;min-height:20pt;background:linear-gradient(#f00,#00f)}"
+    let group = "<tbody class='a'><tr><td>Monthly subtotal for domestic and international deliveries</td></tr><tr><td>LOOSE</td></tr></tbody></table>"
+    let expected = engine_test_painted("<p>x</p><table>$group", css)
+    let found = engine_test_painted("<table>${engine_test_rows(130u64)}$group", "@page:right{size:180pt 240pt}$css")
+    assert found == expected && found.len() > 2u64
 }
 
 test "the footnote counter in and after a streamed table is the one of its page and element" {
@@ -4033,6 +4045,8 @@ test "the footnote counter in and after a streamed table is the one of its page 
     for (more, end, n) in [
         // The note is on the last line of a page, and the next page starts to count again.
         ("@page{counter-reset:footnote}", "${engine_test_rows(7u64)}<tr><td>x<i class='f'>y</i></td></tr>$count$count$count</table>", 3u64),
+        // The same on pages that are held back
+        ("@page{counter-reset:footnote}body{box-shadow:1pt 1pt gray}", "${engine_test_rows(7u64)}<tr><td>x<i class='f'>y</i></td></tr>$count$count$count</table>", 3u64),
         // A counter that an element starts is only for what is in it.
         (".r{counter-reset:footnote 7}", "</table><section><p class='r'>x<i class='f'>y</i></p></section><p class='n'></p>", 1u64),
     ] {

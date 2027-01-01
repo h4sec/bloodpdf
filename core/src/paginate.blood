@@ -17197,7 +17197,7 @@ priv fn sess_advance_table_page(
     images: [DecodedImage],
 ) -> bool {
     if sess.p.page_limit_hit { return false }
-    let old_cw = sess.p.pages[sess.p.cur_page.to_u64()].content_w
+    let (old_cw, notes) = (sess.p.pages[sess.p.cur_page.to_u64()].content_w, sess.p.running_footnote_num)
     table_break_before_advance(
         mut sess.p, sess.table, sess.footers.view_of(), sess.root_x, sess.spacing_v,
         emit_tfoot, sess.draw_table_chrome, sess.slice_start_page, sess.slice_start_y,
@@ -17219,9 +17219,9 @@ priv fn sess_advance_table_page(
         sess.p.extras.truncate(sess.table_extras_mark)
         did_rewind = true
     }
-    // Pages that are held back keep their text, but the rows still need the width of the new page.
+    // Pages that are held back keep their text, but the rows still need the width and the footnote count of the new page.
     let new_cw = sess.p.pages[sess.p.cur_page.to_u64()].content_w
-    if has_rows && new_cw != old_cw { did_rewind = true }
+    if has_rows && (new_cw != old_cw || sess.p.running_footnote_num != notes) { did_rewind = true }
     table_break_after_advance(
         mut sess.p, sess.table, sess.headers.view_of(), sess.root_x, sess.spacing_v, sess.thead_h,
         sess.table_bdr_collapse, sess.table_top_border,
@@ -17341,6 +17341,9 @@ priv fn StreamingPaginatorSession.apply_tbody_bg(mut sess: StreamingPaginatorSes
         let layer = sess.tbody_layers[ri].clone()
         layer.rect.y += row.rect.y
         layer.origin.y += row.rect.y
+        // The row may be for a wider or narrower page than the one that the group was measured for.
+        layer.rect.w = f64_max(layer.rect.w, row.rect.w)
+        layer.rect.h = f64_max(layer.rect.h, row.rect.y + row.rect.h - layer.rect.y)
         let eidx = box_extra_ensure(mut row, mut sess.p.extras)
         sess.p.extras[eidx].table_part_bgs.push(move layer)
     }
@@ -17618,7 +17621,7 @@ pub fn StreamingPaginatorSession.load_batch(
     tbody_id: u32,
     move prev_row_bot: Vec<BorderSide>,
     move next_sec_top_override: Vec<BorderSide>,
-    is_final_batch: bool,
+    batch: RowBatch,
 ) -> Vec<BorderSide> {
     if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
         let next_prev = lazy_table_load_streaming_batch(
@@ -17632,7 +17635,7 @@ pub fn StreamingPaginatorSession.load_batch(
             tbody_id,
             move prev_row_bot,
             move next_sec_top_override,
-            is_final_batch,
+            batch,
         )
         sess.p.lazy_ctx = .Some(move lazy)
         next_prev
@@ -17675,10 +17678,15 @@ pub fn StreamingPaginatorSession.stream_table_end(
             sess.p.lazy_ctx = .Some(move lazy)
         }
         let (keep, own_h) = (st.break_inside == BreakValue.Avoid, has_own_height(st))
-        let row_hs: Vec<f64> = []
-        sess.tbody_layers = []
         let has_image = st.background_gradient.is_some() || st.background_radial_gradient.is_some()
             || !st.background_image_url.is_empty() || !st.additional_backgrounds.is_empty()
+        if is_forced_break(brk_before) && !sess.p.page_limit_hit && sess_can_break_here(sess) {
+            let _ = sess_advance_table_page(
+                mut sess, brk_before, sess.repeat_tfoot && sess.rows_on_page > 0u64, .Some(0u64), mut fonts, images.view_of(),
+            )
+        }
+        let row_hs: Vec<f64> = []
+        sess.tbody_layers = []
         if has_image || own_h {
             for b in sess.measure_groups(groups[gi..gi + 1u64], mut images, mut fonts) {
                 let layer = row_group_bg_layer(sess.p, b)
@@ -17709,17 +17717,12 @@ pub fn StreamingPaginatorSession.stream_table_end(
                     tr = dom.next_sibling(tr)
                 }
             }
-            last_bot = sess.load_batch(move dom, move node_style, move before, move after, groups[gi].node_id, move last_bot, [], true)
+            last_bot = sess.load_batch(move dom, move node_style, move before, move after, groups[gi].node_id, move last_bot, [], RowBatch.LaterGroup)
         }
         sess.note_next_group(groups.view_of(), gi + 1u64)
         sess.tbody_bg = if sess.tbody_layers.is_empty() { bg } else { Color.transparent() }
         sess.last_bg_in = 0xFFFF_FFFFu32
         sess.last_bg_out = 0xFFFF_FFFFu32
-        if is_forced_break(brk_before) && !sess.p.page_limit_hit && sess_can_break_here(sess) {
-            let _ = sess_advance_table_page(
-                mut sess, brk_before, sess.repeat_tfoot && sess.rows_on_page > 0u64, .Some(0u64), mut fonts, images.view_of(),
-            )
-        }
         sess.stream_loaded_rows(mut fonts, mut images)
         sess.tbody_brk_after = brk_after
     }

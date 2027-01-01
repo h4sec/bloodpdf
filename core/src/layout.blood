@@ -27892,6 +27892,7 @@ priv fn collect_streaming_tbody_rows(
     style_pool: StylePool,
     tbody_id: u32,
     mut occ_rem: Vec<u16>,
+    is_later: bool,
 ) -> (Vec<TableRowInfo>, Vec<u32>) {
     let tr_ids: Vec<u32> = []
     let rk = dom.first_child(tbody_id)
@@ -27924,6 +27925,13 @@ priv fn collect_streaming_tbody_rows(
                 let csid = if c_u < node_style.len() { node_style[c_u].to_u64() } else { 0u64 }
                 let c_disp = if csid < style_pool.styles.len() { style_pool.styles[csid].display } else { Display.Block }
                 let c_va = if csid < style_pool.styles.len() { style_pool.styles[csid].vertical_align } else { VerticalAlign.Middle }
+                // Cells out of the flow take no column. Later row groups leave them out, as short tables do.
+                let pos = if csid < style_pool.styles.len() { style_pool.styles[csid].position } else { Position.Static }
+                let out_of_flow = pos == Position.Absolute || pos == Position.Fixed
+                if out_of_flow && is_later {
+                    ck = dom.next_sibling(ck)
+                    continue
+                }
                 let is_td_th_fg = (dom.node_tag_is(ck, "td") || dom.node_tag_is(ck, "th"))
                     && (c_disp == Display.Flex || c_disp == Display.InlineFlex
                         || c_disp == Display.Grid || c_disp == Display.InlineGrid)
@@ -27954,7 +27962,7 @@ priv fn collect_streaming_tbody_rows(
                             rspan = if v == 0u64 { n_tr - ri } else { std.num.min(v, 65534u64) }
                         }
                     }
-                    if rspan > 1u64 {
+                    if rspan > 1u64 && !out_of_flow {
                         let end_c = col + cspan
                         if occ_rem.len() < end_c {
                             occ_rem.reserve(end_c - occ_rem.len())
@@ -27974,7 +27982,7 @@ priv fn collect_streaming_tbody_rows(
                         vertical_align: c_va
                         is_anon: false
                     })
-                    col = col + cspan
+                    if !out_of_flow { col = col + cspan }
                 } else if c_disp != Display.None {
                     vpush_u32(mut anon_pool, ck)
                 }
@@ -28007,6 +28015,10 @@ priv fn collect_streaming_tbody_rows(
     (move rows, move anon_pool)
 }
 
+// Rows that are loaded: some of the streamed row group, the last of them, or all rows of a later group
+@derive(Copy, Eq)
+pub enum RowBatch { Part, Last, LaterGroup }
+
 // Reload DomTree + newly styled 128-row batch into LazyTableContext and return last row's bottom borders!
 pub fn lazy_table_load_streaming_batch(
     mut lazy: LazyTableContext,
@@ -28019,14 +28031,14 @@ pub fn lazy_table_load_streaming_batch(
     tbody_id: u32,
     move prev_row_bot: Vec<BorderSide>,
     move next_sec_top_override: Vec<BorderSide>,
-    is_final_batch: bool,
+    batch: RowBatch,
 ) -> Vec<BorderSide> {
     let occ_rem: Vec<u16> = if sec_idx < lazy.sections.len() {
         std.mem.take(mut lazy.sections[sec_idx].batch_occ_rem)
     } else {
         []
     }
-    let (rows, anon_pool) = collect_streaming_tbody_rows(dom, node_style.view_of(), style_pool, tbody_id, mut occ_rem)
+    let (rows, anon_pool) = collect_streaming_tbody_rows(dom, node_style.view_of(), style_pool, tbody_id, mut occ_rem, batch == RowBatch.LaterGroup)
     if sec_idx < lazy.sections.len() {
         lazy.sections[sec_idx].batch_occ_rem = move occ_rem
     }
@@ -28041,7 +28053,7 @@ pub fn lazy_table_load_streaming_batch(
     if sec_idx < lazy.sections.len() {
         lazy.sections[sec_idx].has_prev_sec = !prev_row_bot.is_empty()
         lazy.sections[sec_idx].prev_sec_bot = move prev_row_bot
-        if !is_final_batch && n_rows >= 2u64 && is_collapse {
+        if batch == RowBatch.Part && n_rows >= 2u64 && is_collapse {
             let lookahead_top = compute_row_edge_borders(
                 rows.view_of(), n_rows - 2u64, num_cols, dom, node_style.view_of(), style_pool, false,
             )
@@ -28059,7 +28071,7 @@ pub fn lazy_table_load_streaming_batch(
         lazy.sections[sec_idx].batch_collapsed_grid = .None
         lazy.sections[sec_idx].reported_rows = 0u64
         lazy.sections[sec_idx].dropped_rows = 0u64
-        lazy.sections[sec_idx].last_batch = is_final_batch
+        lazy.sections[sec_idx].last_batch = batch != RowBatch.Part
     }
     lazy.dom = move dom
     lazy.node_style = move node_style
@@ -28399,7 +28411,7 @@ pub fn lazy_table_late_groups(lazy: LazyTableContext, style_pool: StylePool, tbo
 pub fn lazy_table_group_top(lazy: LazyTableContext, sec_idx: u64, style_pool: StylePool, group_id: u32) -> Vec<BorderSide> {
     if sec_idx >= lazy.sections.len() || !lazy.sections[sec_idx].is_collapse { return [] }
     let occ: Vec<u16> = []
-    let (rows, _) = collect_streaming_tbody_rows(lazy.dom, lazy.node_style.view_of(), style_pool, group_id, mut occ)
+    let (rows, _) = collect_streaming_tbody_rows(lazy.dom, lazy.node_style.view_of(), style_pool, group_id, mut occ, true)
     if rows.is_empty() { return [] }
     compute_row_edge_borders(
         rows.view_of(), 0u64, lazy.sections[sec_idx].col_w.len(), lazy.dom, lazy.node_style.view_of(), style_pool, false,
@@ -28450,7 +28462,7 @@ pub fn lazy_table_layout_groups(
         let empty_b: Vec<BorderSide> = []
         let empty_cc_f: Vec<bool> = []
         let empty_ap_f: Vec<u32> = []
-        let empty_rm_f: Vec<RowHeightMeta> = []
+        let row_metas = extract_section_row_height_metas(state, sec)
         let b = layout_table_section(
             mut state, mut fonts, move sec,
             lazy.sections[sec_idx].col_x.view_of(),
@@ -28459,7 +28471,7 @@ pub fn lazy_table_layout_groups(
             empty_cc_f.view_of(),
             lazy.sections[sec_idx].col_bgs.view_of(),
             empty_ap_f.view_of(),
-            empty_rm_f.view_of(),
+            row_metas.view_of(),
             0u32,
             lazy.sections[sec_idx].spacing_h,
             lazy.sections[sec_idx].spacing_v,

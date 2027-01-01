@@ -760,7 +760,7 @@ priv fn sr_process_batch(
                     container_id,
                     move prev_b,
                     move empty_next,
-                    more_rows == 0u32,
+                    if more_rows == 0u32 { RowBatch.Last } else { RowBatch.Part },
                 )
                 sess.collect_anchor_texts(batch_node_start)
                 swap_streamed_images(mut sess, mut ext_images)
@@ -913,7 +913,7 @@ pub fn StreamingRenderer.finish_step_with_registries(
                         r.tbody_id,
                         move prev_b,
                         move empty_next,
-                        true,
+                        RowBatch.Last,
                     )
                     sess.collect_anchor_texts(min_nid)
                     swap_streamed_images(mut sess, mut ext_images)
