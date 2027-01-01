@@ -8521,14 +8521,14 @@ priv fn take_cell_break(mut cell: LayoutBox, bottom: f64, mut styles: StylePool,
 }
 
 // The forced break at the start or end of `b`, its own or that of the first or last box in it. Removed with `take`.
-// Columns, flex and grid boxes, nested tables and boxes with layout or size containment keep the breaks in them.
+// Columns, flex and grid boxes, nested tables, boxes with layout containment and size containers keep the breaks in them.
 priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, take: bool, depth: u32) -> BreakValue {
     let st = styles.styles[b.style_id.to_u64()]
     // A float has no breaks of its own, and the boxes above it don't end the cell.
     if st.float != FloatKind.None { return BreakValue.Auto }
     let own = if leading { st.break_before } else { st.break_after }
     let keeps = st.column_count > 0u32 || !st.column_width.is_auto()
-        || st.contain_layout || st.contain_size || st.container_type == ContainerType.Size || st.content_contained
+        || st.contain_layout || st.container_type == ContainerType.Size
     let brk = BreakValue.Auto
     if is_forced_break(own) {
         brk = own

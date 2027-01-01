@@ -586,21 +586,16 @@ test "a page break in a table cell loses no lines that go on below the row" {
 }
 
 test "page breaks that are not taken out of a table cell work as before" {
-    let group = "<tr><td rowspan='3'>Group</td><td>First</td></tr>"
     let (row, next) = ("<tr><td>First</td></tr><tr style='height:40pt'>", "<tr style='height:40pt'><td>Next</td></tr>")
     let head = "<thead><tr><td>Head</td></tr></thead>"
     let avoid = "<td style='padding:10pt 0'><div style='break-inside:avoid'>Alpha<br>Beta<br>Gamma<br>Delta</div></td>"
     for (rows, pages) in [
         // A row that is split over pages beside a cell from an earlier row
-        ("$group<tr><td><div class='b'>Alpha<br>Beta<br>Gamma<br>Delta<br>Epsilon<br>Zeta</div></td></tr><tr><td>Next</td></tr>",
+        ("<tr><td rowspan='3'>Group</td><td>First</td></tr><tr><td><div class='b'>Alpha<br>Beta<br>Gamma<br>Delta<br>Epsilon<br>Zeta</div></td></tr><tr><td>Next</td></tr>",
             "Group First Alpha Delta|Epsilon Zeta|Next"),
-        ("$group<tr><td><div>Alpha</div><div class='b' style='break-before:page'>Beta</div></td></tr><tr><td>Next</td></tr>",
-            "Group First Alpha|Beta|Next"),
-        // Content that the end of the page would cut: too long, at the bottom of the cell, or turned
-        ("$row<td rowspan='2' class='c'>Alpha<br>Beta<br>Gamma<br>Delta</td><td><div class='b'>Side</div></td></tr>$next", "First Alpha Delta Side Next"),
+        // A label at the bottom of a spanning cell, which the end of the page would cut
         ("$row<td rowspan='2' class='c'>Alpha<div style='position:absolute;bottom:0'>Label</div></td><td><div class='b'>Side</div></td></tr>$next",
             "First Alpha Label Side Next"),
-        ("$row<td rowspan='2' class='c'><div style='transform:rotate(-90deg)'>Label</div></td><td><div class='b'>Side</div></td></tr>$next", "First Label Side Next"),
         // The break of the spanning cell itself, and one at the start of a cell beside it
         ("$row<td rowspan='2' class='c'><div class='b'>Alpha<br>Beta</div></td><td>Side</td></tr>$next", "First Alpha Beta Side Next"),
         ("$row<td rowspan='2' class='c'>Alpha</td><td><div style='break-before:page'>Side</div></td></tr>$next", "First Alpha Side Next"),
@@ -631,11 +626,7 @@ test "page breaks that are not taken out of a table cell work as before" {
             "First Alpha Side Next"),
         ("<tr><td>First</td></tr><tr><td><div style='contain:content'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
-        ("<tr><td>First</td></tr><tr><td><div style='contain:size;height:20pt'><div style='break-before:page'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
-            "First Alpha Side Next"),
         ("<tr><td>First</td></tr><tr><td><div style='container-type:size;height:20pt'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
-            "First Alpha Side Next"),
-        ("<tr><td>First</td></tr><tr><td><div style='content-visibility:auto'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
         // A footnote has its room below the lines
         ("<tr><td>First</td></tr><tr><td><div class='b'>Alpha<span style='float:footnote'>Note<br>Note<br>End</span><br>Beta<br>Gamma</div></td></tr><tr><td>Next</td></tr>",

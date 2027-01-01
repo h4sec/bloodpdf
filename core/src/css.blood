@@ -9135,7 +9135,7 @@ priv fn css_prop_is_inherited(prop: str) -> bool {
 priv fn css_copy_prop_id(prop: str) -> i32 {
     let pid = css_decl_prop_id(prop)
     if pid >= 0 {
-        if pid == 170 || pid > 193 { return -1 }
+        if pid == 170 || pid > 192 { return -1 }
         return pid
     }
     if prop.starts_with("border") {
@@ -9388,7 +9388,7 @@ priv fn css_copy_prop_by_id(mut dst: ComputedStyle, src: ComputedStyle, pid: i32
         178 => dst.filters = src.filters.clone()
         179 => dst.mix_blend_mode = src.mix_blend_mode
         180 => { dst.will_change_sc = src.will_change_sc; dst.will_change_fixed_cb = src.will_change_fixed_cb }
-        181 => { dst.contain_paint = src.contain_paint; dst.contain_layout = src.contain_layout; dst.contain_size = src.contain_size }
+        181 => { dst.contain_paint = src.contain_paint; dst.contain_layout = src.contain_layout }
         182 => dst.footnote_display = src.footnote_display
         183 => dst.footnote_policy = src.footnote_policy
         184 => dst.bookmark_level = src.bookmark_level
@@ -9400,7 +9400,6 @@ priv fn css_copy_prop_by_id(mut dst: ComputedStyle, src: ComputedStyle, pid: i32
         190 => dst.text_shadows = src.text_shadows.clone()
         191 => dst.text_decoration_skip_ink_none = src.text_decoration_skip_ink_none
         192 => dst.font_features = src.font_features.clone()
-        193 => dst.content_contained = src.content_contained
         167 => dst.color_scheme_dark = src.color_scheme_dark
         172 => dst.accent_color = src.accent_color
         173 => dst.font_stretch = src.font_stretch
@@ -10254,7 +10253,7 @@ priv fn css_track_4side_pos_exprs(mut exprs: Vec<PositionExpr>, prefix: str, val
     css_set_pos_expr(mut exprs, p_l, toks[i3], ctx)
 }
 
-const CSS_DECL_PROPS: str = ";display;position;box-sizing;overflow;overflow-x;overflow-y;visibility;z-index;opacity;top;right;bottom;left;width;height;min-width;max-width;min-height;max-height;margin;margin-top;margin-right;margin-bottom;margin-left;padding;padding-top;padding-right;padding-bottom;padding-left;border-radius;border-top-left-radius;border-top-right-radius;border-bottom-right-radius;border-bottom-left-radius;background-color;background-image;background-size;background-position;background-repeat;background;box-shadow;transform;transform-origin;color;font;font-family;font-size;font-weight;font-style;line-height;letter-spacing;word-spacing;text-align;text-transform;text-indent;white-space;tab-size;vertical-align;text-decoration;text-decoration-line;text-decoration-color;text-decoration-style;text-decoration-thickness;text-overflow;text-align-last;font-variant;font-variant-caps;direction;unicode-bidi;word-break;hyphens;overflow-wrap;word-wrap;list-style-type;list-style-position;list-style;flex-direction;flex-wrap;flex-flow;justify-content;align-items;align-self;flex-grow;flex-shrink;flex-basis;flex;order;gap;grid-gap;row-gap;grid-row-gap;column-gap;grid-column-gap;grid-template-columns;grid-template-rows;grid-column;grid-row;grid-column-start;grid-column-end;grid-row-start;grid-row-end;grid-template-areas;grid-area;grid-auto-flow;grid-auto-rows;grid-auto-columns;align-content;justify-items;justify-self;place-items;place-self;float;clear;outline;outline-width;outline-style;outline-color;outline-offset;aspect-ratio;object-fit;object-position;clip-path;caption-side;column-count;column-width;columns;column-rule;column-rule-width;column-rule-style;column-rule-color;page;string-set;counter-reset;counter-increment;border-collapse;border-spacing;table-layout;break-before;page-break-before;break-after;page-break-after;break-inside;page-break-inside;orphans;widows;content;margin-inline;margin-block;padding-inline;padding-block;inset;inset-inline;inset-block;font-variant-ligatures;grid-template;grid;place-content;empty-cells;background-origin;isolation;column-span;column-fill;counter-set;quotes;container-type;container-name;container;color-scheme;-webkit-line-clamp;line-clamp;-webkit-box-orient;list-style-image;accent-color;font-stretch;translate;rotate;scale;overflow-clip-margin;filter;mix-blend-mode;will-change;contain;footnote-display;footnote-policy;bookmark-level;bookmark-label;bookmark-state;font-variant-numeric;border-image;border-image-source;text-shadow;text-decoration-skip-ink;font-feature-settings;content-visibility;"
+const CSS_DECL_PROPS: str = ";display;position;box-sizing;overflow;overflow-x;overflow-y;visibility;z-index;opacity;top;right;bottom;left;width;height;min-width;max-width;min-height;max-height;margin;margin-top;margin-right;margin-bottom;margin-left;padding;padding-top;padding-right;padding-bottom;padding-left;border-radius;border-top-left-radius;border-top-right-radius;border-bottom-right-radius;border-bottom-left-radius;background-color;background-image;background-size;background-position;background-repeat;background;box-shadow;transform;transform-origin;color;font;font-family;font-size;font-weight;font-style;line-height;letter-spacing;word-spacing;text-align;text-transform;text-indent;white-space;tab-size;vertical-align;text-decoration;text-decoration-line;text-decoration-color;text-decoration-style;text-decoration-thickness;text-overflow;text-align-last;font-variant;font-variant-caps;direction;unicode-bidi;word-break;hyphens;overflow-wrap;word-wrap;list-style-type;list-style-position;list-style;flex-direction;flex-wrap;flex-flow;justify-content;align-items;align-self;flex-grow;flex-shrink;flex-basis;flex;order;gap;grid-gap;row-gap;grid-row-gap;column-gap;grid-column-gap;grid-template-columns;grid-template-rows;grid-column;grid-row;grid-column-start;grid-column-end;grid-row-start;grid-row-end;grid-template-areas;grid-area;grid-auto-flow;grid-auto-rows;grid-auto-columns;align-content;justify-items;justify-self;place-items;place-self;float;clear;outline;outline-width;outline-style;outline-color;outline-offset;aspect-ratio;object-fit;object-position;clip-path;caption-side;column-count;column-width;columns;column-rule;column-rule-width;column-rule-style;column-rule-color;page;string-set;counter-reset;counter-increment;border-collapse;border-spacing;table-layout;break-before;page-break-before;break-after;page-break-after;break-inside;page-break-inside;orphans;widows;content;margin-inline;margin-block;padding-inline;padding-block;inset;inset-inline;inset-block;font-variant-ligatures;grid-template;grid;place-content;empty-cells;background-origin;isolation;column-span;column-fill;counter-set;quotes;container-type;container-name;container;color-scheme;-webkit-line-clamp;line-clamp;-webkit-box-orient;list-style-image;accent-color;font-stretch;translate;rotate;scale;overflow-clip-margin;filter;mix-blend-mode;will-change;contain;footnote-display;footnote-policy;bookmark-level;bookmark-label;bookmark-state;font-variant-numeric;border-image;border-image-source;text-shadow;text-decoration-skip-ink;font-feature-settings;"
 
 // `CSS_DECL_PROPS` as an open-addressed table: where each name starts and its
 // number plus one. Every applied declaration looks its property up here.
@@ -11739,25 +11738,21 @@ priv fn css_apply_decl_resolved(mut style: ComputedStyle, parent: ComputedStyle,
             if toks.len() == 1 && toks[0] == "none" {
                 style.contain_paint = false
                 style.contain_layout = false
-                style.contain_size = false
                 return true
             }
             let cp = false
             let cl = false
-            let size = false
             for tk in toks {
                 match packed_str_idx(";strict;content;paint;layout;size;inline-size;style;", tk) {
                     0 | 1 => { cp = true; cl = true }
                     2 => { cp = true }
                     3 => { cl = true }
-                    4 => { size = true }
-                    5 | 6 => {}
+                    4 | 5 | 6 => {}
                     _ => return false
                 }
             }
             style.contain_paint = cp
             style.contain_layout = cl
-            style.contain_size = size
             true
         }
         182 => {
@@ -11852,12 +11847,6 @@ priv fn css_apply_decl_resolved(mut style: ComputedStyle, parent: ComputedStyle,
             } else { false }
         }
         192 => css_apply_font_features(mut style, val, v_lower)
-        193 => {
-            let i = packed_str_idx(";visible;auto;hidden;", v_lower)
-            if i < 0 { return false }
-            style.content_contained = i > 0
-            true
-        }
         _ => false
     }
 }

@@ -1932,9 +1932,6 @@ pub struct ComputedStyle {
     pub will_change_fixed_cb: bool = false
     pub contain_paint: bool = false
     pub contain_layout: bool = false
-    pub contain_size: bool = false
-    // content-visibility: auto or hidden, which contain the box too. Only used for page breaks.
-    pub content_contained: bool = false
 
     pub color: Color
     pub font_family: Vec<str>
@@ -2852,7 +2849,6 @@ pub fn computed_style_eq(a: ComputedStyle, b: ComputedStyle) -> bool {
         && a.will_change_fixed_cb == b.will_change_fixed_cb
         && a.contain_paint == b.contain_paint
         && a.contain_layout == b.contain_layout
-        && a.contain_size == b.contain_size && a.content_contained == b.content_contained
         && grid_tracks_eq(a.grid_template_columns.view_of(), b.grid_template_columns.view_of())
         && grid_tracks_eq(a.grid_template_rows.view_of(), b.grid_template_rows.view_of())
         && a.subgrid_cols == b.subgrid_cols && a.subgrid_rows == b.subgrid_rows
@@ -2942,13 +2938,11 @@ priv fn computed_style_hash(s: ComputedStyle) -> u64 {
     if s.overflow_clip_margin != 0.0 { h = fnv_mix_f64(h, s.overflow_clip_margin) }
     if !s.filters.is_empty() { h = fnv_mix_u64(h, s.filters.len() * 97u64 + 7u64) }
     if s.mix_blend_mode != BlendMode.Normal { h = fnv_mix_u64(h, 0x404u64) }
-    if s.will_change_sc || s.will_change_fixed_cb || s.contain_paint || s.contain_layout || s.contain_size || s.content_contained {
+    if s.will_change_sc || s.will_change_fixed_cb || s.contain_paint || s.contain_layout {
         h = fnv_mix_u64(h, (if s.will_change_sc { 1u64 } else { 0u64 })
             | (if s.will_change_fixed_cb { 2u64 } else { 0u64 })
             | (if s.contain_paint { 4u64 } else { 0u64 })
-            | (if s.contain_layout { 8u64 } else { 0u64 })
-            | (if s.contain_size { 16u64 } else { 0u64 })
-            | (if s.content_contained { 32u64 } else { 0u64 }))
+            | (if s.contain_layout { 8u64 } else { 0u64 }))
     }
     h = fnv_mix_u64(h, s.grid_template_columns.len() + (if s.subgrid_cols { 1024u64 } else { 0u64 }) + (if s.subgrid_rows { 2048u64 } else { 0u64 }) + s.grid_col_line_names.len() * 17u64)
     h = fnv_mix_str(h, s.page_name)
