@@ -2924,7 +2924,8 @@ priv fn consume_child_forced_break_before(mut b: LayoutBox, mut style_pool: Styl
     for i in 0..b.children.len() {
         let csid = b.children[i].style_id.to_u64()
         let cs = style_pool.styles[csid]
-        if cs.position == Position.Absolute || cs.position == Position.Fixed || cs.float != FloatKind.None {
+        if cs.position == Position.Absolute || cs.position == Position.Fixed || cs.float != FloatKind.None
+            || is_out_of_flow_anchor(b.children[i], style_pool) {
             continue
         }
         if b.children[i].kind == BoxKind.TextLine || b.children[i].kind == BoxKind.Inline {
@@ -8548,7 +8549,8 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
         let idx = if leading { i } else { n - i - 1u64 }
         let cs = styles.styles[b.children[idx].style_id.to_u64()]
         // A float above the first box moves with it.
-        if cs.position == Position.Absolute || cs.position == Position.Fixed || (leading && cs.float != FloatKind.None) { continue }
+        if cs.position == Position.Absolute || cs.position == Position.Fixed || (leading && cs.float != FloatKind.None)
+            || is_out_of_flow_anchor(b.children[idx], styles) { continue }
         return merge_break_values(brk, take_edge_break(mut b.children[idx], mut styles, leading, take, depth + 1u32))
     }
     brk

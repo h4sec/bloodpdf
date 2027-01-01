@@ -588,6 +588,7 @@ test "a page break in a table cell loses no lines that go on below the row" {
 test "page breaks in table cells give the right pages" {
     let (row, next) = ("<tr><td>First</td></tr><tr style='height:40pt'>", "<tr style='height:40pt'><td>Next</td></tr>")
     let head = "<thead><tr><td>Head</td></tr></thead>"
+    let run = "<div style='position:running(h)'>Title</div>"
     let avoid = "<td style='padding:10pt 0'><div style='break-inside:avoid'>Alpha<br>Beta<br>Gamma<br>Delta</div></td>"
     for (rows, pages) in [
         // A row that is split over pages beside a cell from an earlier row
@@ -618,6 +619,9 @@ test "page breaks in table cells give the right pages" {
             "First Head|Head|Alpha Next Head"),
         ("$head<tr><td rowspan='2'>Group</td><td>First</td></tr><tr style='break-before:page'><td><div style='break-before:page'>Alpha<br>Beta<br>Gamma<br>Delta<br>End</div></td></tr><tr><td>Next</td></tr>",
             "Group First Head|Head|Alpha Gamma Head|Delta End Next Head"),
+        // A running element before or after the box is out of flow, so its breaks and those of the cell count once
+        ("$head<tr><td>First</td></tr><tr><td class='b' style='break-before:page'>$run<div class='b' style='break-before:page'>Alpha</div>$run</td></tr><tr><td>Next</td></tr>",
+            "First Head|Alpha Head|Next Head"),
         // It isn't made after a break that ended the page above, in a row with a footnote
         ("$head<tr><td><div class='b'>Alpha</div></td></tr><tr><td><div class='b'>Beta</div></td></tr><tr><td><div style='break-before:page'>Gamma<span style='float:footnote'>Note</span></div></td></tr>",
             "Alpha Head|Beta Head|Gamma Note Head"),
