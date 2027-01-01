@@ -3953,11 +3953,35 @@ test "footnotes after a streamed table count on from its rows" {
         "<table>${engine_test_rows(130u64)}$note$note</table><p>PARA<i class='f'>NOTE</i></p>", ["A", "B", "C"],
     )
     assert tail[0].is_empty() && tail[1].is_empty() && tail[2].len() == 1u64
-    let (again, _) = engine_test_places(
-        "@page{counter-reset:footnote}table{break-before:page}.f{float:footnote}.f::footnote-call{content:counter(footnote,upper-alpha)}.f::footnote-marker{content:'-'}",
-        "<p>PARA<i class='f'>NOTE</i></p><table><thead>$note</thead>${engine_test_rows(30u64)}</table>", ["A", "B"],
-    )
-    assert again[0].len() == 3u64 && again[1].is_empty()
+    let reset = "@page{counter-reset:footnote}table{break-before:page}.f{float:footnote}.f::footnote-call{content:counter(footnote,upper-alpha)}.f::footnote-marker{content:'-'}"
+    for (rows, pages) in [(30u64, 2u64), (130u64, 7u64)] {
+        let (again, _) = engine_test_places(
+            reset, "<p>PARA<i class='f'>NOTE</i></p><table><thead>$note</thead>${engine_test_rows(rows)}</table>", ["A", "B"],
+        )
+        assert again[0].len() == pages + 1u64 && again[1].is_empty()
+    }
+    // A footer that doesn't fit on the page of the last row gets the number of the next one.
+    let moved: u64 = 0u64
+    for n in 133u64..139u64 {
+        let (last, _) = engine_test_places(
+            "${reset}b::before{content:counter(footnote,upper-alpha)}",
+            "<table>${engine_test_rows(n)}$note<tfoot><tr><td>TAIL<i class='f'>NOTE</i> <b></b></td></tr></tfoot></table>", ["A", "B", "TAIL", "NOTE"],
+        )
+        let on_next = last[1].is_empty()
+        assert last[2].len() == 1u64 && last[3].len() == 2u64
+        assert last[0].len() == (if on_next { 3u64 } else { 1u64 })
+        if on_next { moved += 1u64 }
+    }
+    assert moved > 0u64 && moved < 6u64
+}
+
+test "the row groups after a streamed one go on as after a short one" {
+    let end = "<tbody>${engine_test_rows(25u64, "<tr><td>LOOSE</td></tr>")}</tbody><tbody class='b'>${engine_test_rows(8u64, "<tr><td>BOLD</td></tr>")}</tbody><tbody class='a'>${engine_test_rows(2u64, "<tr><td>TAIL</td></tr>")}</tbody>"
+    for css in ["", ".a{break-before:page}", ".b{break-inside:avoid}", ".b{break-after:page}table{border-collapse:collapse}"] {
+        let (expected, _) = engine_test_places(css, "<table>${engine_test_rows(90u64)}$end</table><p>PARA</p>", ["LOOSE", "BOLD", "TAIL", "PARA"])
+        let (found, _) = engine_test_places(css, "<table>${engine_test_rows(130u64)}$end</table><p>PARA</p>", ["LOOSE", "BOLD", "TAIL", "PARA"])
+        assert found == expected && found[0].len() == 25u64 && found[1].len() == 8u64 && found[2].len() == 2u64 && found[3].len() == 1u64
+    }
 }
 
 test "the last row groups of a streamed table fit the page that they are on" {

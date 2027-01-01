@@ -1756,7 +1756,8 @@ priv fn counters_get(state: LayoutState, name: str) -> i32 {
             return state.counters[idx].value
         }
     }
-    0
+    // In a part of a document it goes on from the parts before.
+    if name == "footnote" { state.footnote_counter.to_i32() } else { 0 }
 }
 
 priv fn counters_get_all(state: LayoutState, name: str) -> Vec<i32> {
@@ -1770,7 +1771,7 @@ priv fn counters_get_all(state: LayoutState, name: str) -> Vec<i32> {
         }
     }
     if out.is_empty() {
-        out.push(0)
+        out.push(counters_get(state, name))
     }
     out
 }
@@ -6993,7 +6994,8 @@ priv fn increment_footnote_counter(mut state: LayoutState) -> u32 {
         if state.counters[idx].name == "footnote" {
             state.counters[idx].value = saturating_add_i32(state.counters[idx].value, 1)
             let v = state.counters[idx].value
-            return if v > 0 { v.to_u32() } else { 1u32 }
+            state.footnote_counter = if v > 0 { v.to_u32() } else { 1u32 }
+            return state.footnote_counter
         }
     }
     state.footnote_counter = state.footnote_counter + 1u32
@@ -28366,79 +28368,54 @@ pub fn lazy_table_reload_block_batch(
     lazy.after_styles = move after_styles
 }
 
-// The row groups of a long table after the streamed one
-priv fn late_row_groups(state: LayoutState, tbody_id: u32, min_node_id: u32, num_cols: u64) -> Vec<TableSectionInfo> {
-    let groups: Vec<TableSectionInfo> = []
-    if state.dom.node_parent(tbody_id).is_none() { return groups }
-    let sib = state.dom.next_sibling(tbody_id)
+// A row group of a long table that comes after the one that is streamed
+@derive(Copy)
+pub struct LateRowGroup {
+    pub node_id: u32
+    pub style_id: u32
+    pub is_footer: bool
+}
+
+pub fn lazy_table_late_groups(lazy: LazyTableContext, style_pool: StylePool, tbody_id: u32, min_node_id: u32) -> Vec<LateRowGroup> {
+    let groups: Vec<LateRowGroup> = []
+    let sib = lazy.dom.next_sibling(tbody_id)
     while sib != DOM_NONE {
-        if sib >= min_node_id && state.dom.nodes[sib.to_u64()].kind == NodeKind.Element {
-            let sid = state.styled.node_style_id(sib)
-            let display = state.styled.pool.styles[sid.to_u64()].display
-            if display != Display.None && (
-                state.dom.node_tag_is(sib, "tfoot") || display == Display.TableFooterGroup
-                || state.dom.node_tag_is(sib, "tbody") || display == Display.TableRowGroup
-            ) {
-                let tr_ids: Vec<u32> = []
-                let rk = state.dom.first_child(sib)
-                while rk != DOM_NONE {
-                    if state.dom.nodes[rk.to_u64()].kind == NodeKind.Element && state.dom.node_tag_is(rk, "tr") {
-                        vpush_u32(mut tr_ids, rk)
-                    }
-                    rk = state.dom.next_sibling(rk)
-                }
-                let nc_tmp = num_cols
-                let rows = collect_table_section_rows(state, tr_ids.view_of(), mut nc_tmp)
-                groups.push(TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(sib), style_id: sid, rows: move rows })
+        if sib >= min_node_id && lazy.dom.nodes[sib.to_u64()].kind == NodeKind.Element {
+            let sid = lazy.node_style[sib.to_u64()]
+            let display = style_pool.styles[sid.to_u64()].display
+            let is_footer = lazy.dom.node_tag_is(sib, "tfoot") || display == Display.TableFooterGroup
+            if display != Display.None && (is_footer || lazy.dom.node_tag_is(sib, "tbody") || display == Display.TableRowGroup) {
+                groups.push(LateRowGroup { node_id: sib, style_id: sid, is_footer })
             }
         }
-        sib = state.dom.next_sibling(sib)
+        sib = lazy.dom.next_sibling(sib)
     }
     groups
 }
 
-// The last rows of a table with collapsed borders need the border of the row group that follows them.
-pub fn lazy_table_note_late_groups(
-    mut lazy: LazyTableContext,
-    sec_idx: u64,
-    tbody_id: u32,
-    min_node_id: u32,
-    mut style_pool: StylePool,
-    mut edge_pool: EdgePool,
-    mut run_pool: TextRunPool,
-    mut extras: Vec<LayoutExtra>,
-    mut images: Vec<DecodedImage>,
-    mut fonts: FontRegistry,
-) -> () {
-    if sec_idx >= lazy.sections.len() || !lazy.sections[sec_idx].is_collapse { return }
-    let state = lazy_ctx_into_layout_state(
-        mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
+// The border at the top of a row group, which the last rows before it need if the borders are collapsed
+pub fn lazy_table_group_top(lazy: LazyTableContext, sec_idx: u64, style_pool: StylePool, group_id: u32) -> Vec<BorderSide> {
+    if sec_idx >= lazy.sections.len() || !lazy.sections[sec_idx].is_collapse { return [] }
+    let occ: Vec<u16> = []
+    let (rows, _) = collect_streaming_tbody_rows(lazy.dom, lazy.node_style.view_of(), style_pool, group_id, mut occ)
+    if rows.is_empty() { return [] }
+    compute_row_edge_borders(
+        rows.view_of(), 0u64, lazy.sections[sec_idx].col_w.len(), lazy.dom, lazy.node_style.view_of(), style_pool, false,
     )
-    let num_cols = lazy.sections[sec_idx].col_w.len()
-    let top: Vec<BorderSide> = []
-    for g in late_row_groups(state, tbody_id, min_node_id, num_cols) {
-        if !g.rows.is_empty() && top.is_empty() {
-            top = compute_row_edge_borders(
-                g.rows.view_of(), 0u64, num_cols, state.dom, state.styled.node_style.view_of(), state.styled.pool, false,
-            )
-        }
-    }
-    layout_state_back_to_lazy_ctx(
-        move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
-    )
-    if !top.is_empty() {
-        lazy.sections[sec_idx].has_next_sec = true
-        lazy.sections[sec_idx].next_sec_top = move top
-        lazy.sections[sec_idx].batch_collapsed_grid = .None
-    }
 }
 
-// Lays out the row groups after the streamed one, with the columns of the page that the rows end on.
-pub fn lazy_table_layout_late_groups(
+pub fn lazy_table_set_next_top(mut lazy: LazyTableContext, sec_idx: u64, move top: Vec<BorderSide>) -> () {
+    if sec_idx >= lazy.sections.len() || top.is_empty() { return }
+    lazy.sections[sec_idx].has_next_sec = true
+    lazy.sections[sec_idx].next_sec_top = move top
+    lazy.sections[sec_idx].batch_collapsed_grid = .None
+}
+
+// Lays out footers after the streamed rows, with the columns of the page that the rows end on.
+pub fn lazy_table_layout_late_footers(
     mut lazy: LazyTableContext,
     sec_idx: u64,
-    tbody_id: u32,
-    min_node_id: u32,
+    groups: [LateRowGroup],
     mut style_pool: StylePool,
     mut edge_pool: EdgePool,
     mut run_pool: TextRunPool,
@@ -28451,13 +28428,23 @@ pub fn lazy_table_layout_late_groups(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
-    for g in move late_row_groups(state, tbody_id, min_node_id, lazy.sections[sec_idx].col_w.len()) {
+    for g in groups {
+        if !g.is_footer { continue }
+        let tr_ids: Vec<u32> = []
+        let tr = state.dom.first_child(g.node_id)
+        while tr != DOM_NONE {
+            if state.dom.nodes[tr.to_u64()].kind == NodeKind.Element && state.dom.node_tag_is(tr, "tr") { vpush_u32(mut tr_ids, tr) }
+            tr = state.dom.next_sibling(tr)
+        }
+        let num_cols = lazy.sections[sec_idx].col_w.len()
+        let rows = collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
+        let sec = TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(g.node_id), style_id: g.style_id, rows: move rows }
         let empty_b: Vec<BorderSide> = []
         let empty_cc_f: Vec<bool> = []
         let empty_ap_f: Vec<u32> = []
         let empty_rm_f: Vec<RowHeightMeta> = []
         let b = layout_table_section(
-            mut state, mut fonts, move g,
+            mut state, mut fonts, move sec,
             lazy.sections[sec_idx].col_x.view_of(),
             lazy.sections[sec_idx].col_w.view_of(),
             lazy.sections[sec_idx].col_w.view_of(),

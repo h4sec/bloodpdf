@@ -905,7 +905,7 @@ pub fn StreamingRenderer.finish_step_with_registries(
                     let af = std.mem.replace(mut css.after_styles, Map.new<u32, u32>())
                     let prev_b = std.mem.take(mut r.prev_row_bot)
                     let empty_next: Vec<BorderSide> = []
-                    let _ = sess.load_batch(
+                    let last_bot = sess.load_batch(
                         move dom,
                         move ns,
                         move bs,
@@ -917,9 +917,7 @@ pub fn StreamingRenderer.finish_step_with_registries(
                     )
                     sess.collect_anchor_texts(min_nid)
                     swap_streamed_images(mut sess, mut ext_images)
-                    sess.note_late_groups(r.tbody_id, min_nid, mut r.images, mut fonts)
-                    sess.stream_loaded_rows(mut fonts, mut r.images)
-                    sess.place_table_end(r.tbody_id, min_nid, mut r.images, mut fonts)
+                    sess.stream_table_end(r.tbody_id, min_nid, move last_bot, mut r.images, mut fonts)
                     let trailing_levels = sess.layout_eof_tail(r.tbody_id, min_nid, r.content_w, r.content_h, mut r.images, mut fonts)
                     swap_streamed_images(mut sess, mut ext_images)
                     report_streamed_image_warnings(sess, mut r.warnings)
