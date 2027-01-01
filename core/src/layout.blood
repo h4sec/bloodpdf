@@ -61,7 +61,6 @@ pub struct LazyTableSection {
     col_edges_w: f64 = 0.0
     table_is_pct_w: bool = false
     table_min_h: f64 = 0.0
-    table_own_min_h: f64 = 0.0
     table_break_inside_avoid: bool = false
     spacing_h: f64
     spacing_v: f64
@@ -25205,13 +25204,12 @@ priv fn layout_table_box_from_children(
                     state.lazy_sections[li].min_col_w.push(if is_fixed_layout { 0.0 } else { f64_min(col_min[c], col_w[c]) })
                 }
             }
-            state.lazy_sections[li].table_min_h = tbl_min_ch
             // Without the height of the rows, which is only an estimate here
             let own_min_h = resolve_block_final_ch(true, tbl_st_h, 0.0, final_cw, avail_h, eff_pad, tbl_eff_bdr, false)
             let sec_st = state.styled.pool.styles[state.lazy_sections[li].sec_sid.to_u64()]
             let sec_min_h = resolve_block_final_ch(true, sec_st, 0.0, final_cw, -1.0, EdgeValues.zero(), EdgeValues.zero(), false)
             let rest_h = pre_bot_ch - lazy_section_estimate(state.lazy_sections[li].rows.len())
-            state.lazy_sections[li].table_own_min_h = if sec_min_h > 0.0 { f64_max(own_min_h, sec_min_h + rest_h) } else { own_min_h }
+            state.lazy_sections[li].table_min_h = if sec_min_h > 0.0 { f64_max(own_min_h, sec_min_h + rest_h) } else { own_min_h }
             state.lazy_sections[li].table_break_inside_avoid = table_break_inside_avoid
             for ci in 0..col_spans.len() {
                 state.lazy_sections[li].col_spans.push(col_spans[ci])
@@ -25569,15 +25567,13 @@ priv fn measure_section_cols(
                 if max_word.is_empty() && max_line.is_empty() { continue }
                 let st_c = state.styled.pool.styles[col_sample_sid[c].to_u64()]
                 let chr = col_sample_chrome[c]
-                if !max_word.is_empty() {
-                    let iw_w = measure_text_intrinsic(fonts, max_word, st_c)
-                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_w.min_w + chr))
-                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_w.max_w + chr))
-                }
-                if !max_line.is_empty() {
-                    let iw_l = measure_text_intrinsic(fonts, max_line, st_c)
-                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_l.min_w + chr))
-                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_l.max_w + chr))
+                for text in "$max_word\n$max_line".split("\n") {
+                    // A tab for each list around the text, which has an indent of 30pt
+                    let plain = text.replace("\t", "")
+                    let iw_t = measure_text_intrinsic(fonts, trim_item_edge_spaces(plain, st_c.white_space), st_c)
+                    let rest = chr + 30.0 * (text.len() - plain.len()).to_f64()
+                    col_min[c] = f64_max(col_min[c], blink_layout_unit_ceil_pt(iw_t.min_w + rest))
+                    col_max[c] = f64_max(col_max[c], blink_layout_unit_ceil_pt(iw_t.max_w + rest))
                 }
             }
         }
@@ -27034,7 +27030,19 @@ priv fn layout_state_back_to_lazy_ctx(
     mut images: Vec<DecodedImage>,
     mut fonts: FontRegistry,
 ) -> () {
-    if !state.pending_fixed.is_empty() {
+    // These may contain fixed boxes, footnotes and running elements.
+    if !state.pending_abs.is_empty() {
+        let root_abs: Vec<PendingAbs> = []
+        while !state.pending_abs.is_empty() {
+            let opt: Option<PendingAbs> = try { .Some(state.pending_abs.pop()?) } catch { std.NotFound { .. } => .None }
+            if opt is .Some(pa) {
+                vpush_pending_abs(mut root_abs, move pa)
+            }
+        }
+        let icb_rect = state.initial_cb
+        drain_pending_list(mut state, mut fonts, move root_abs, icb_rect, false, false, BOX_FLAG_ICB_ABS, mut lazy.late_icb_abs)
+    }
+    while !state.pending_fixed.is_empty() {
         let pf_list = std.mem.take(mut state.pending_fixed)
         for pf in move pf_list {
             push_fixed_box_from_pending(mut state, mut fonts, pf, false)
@@ -27060,17 +27068,6 @@ priv fn layout_state_back_to_lazy_ctx(
             lazy.late_running_elements.push(move ree)
             lazy.run_id_base += 1u32
         }
-    }
-    if !state.pending_abs.is_empty() {
-        let root_abs: Vec<PendingAbs> = []
-        while !state.pending_abs.is_empty() {
-            let opt: Option<PendingAbs> = try { .Some(state.pending_abs.pop()?) } catch { std.NotFound { .. } => .None }
-            if opt is .Some(pa) {
-                vpush_pending_abs(mut root_abs, move pa)
-            }
-        }
-        let icb_rect = state.initial_cb
-        drain_pending_list(mut state, mut fonts, move root_abs, icb_rect, false, false, BOX_FLAG_ICB_ABS, mut lazy.late_icb_abs)
     }
     lazy.unresolved = state.unresolved
     lazy.measure_attr = move state.measure_attr
@@ -27249,9 +27246,8 @@ priv fn lazy_section_estimate(rows: u64) -> f64 {
     rows.to_f64() * 20.0
 }
 
-pub fn lazy_table_min_height(lazy: LazyTableContext, sec_idx: u64, own: bool) -> f64 {
-    if sec_idx >= lazy.sections.len() { return 0.0 }
-    if own { lazy.sections[sec_idx].table_own_min_h } else { lazy.sections[sec_idx].table_min_h }
+pub fn lazy_table_min_height(lazy: LazyTableContext, sec_idx: u64) -> f64 {
+    if sec_idx < lazy.sections.len() { lazy.sections[sec_idx].table_min_h } else { 0.0 }
 }
 
 pub fn lazy_table_break_inside_avoid(lazy: LazyTableContext, sec_idx: u64) -> bool {
@@ -28106,6 +28102,176 @@ pub fn lazy_layout_deferred_toc_box(
     .None
 }
 
+// What a child of a block adds to the line that the children before it are on
+@derive(Copy)
+priv enum LinePart {
+    // Nothing: it isn't shown, or it is out of the flow
+    None
+    Float
+    Inline
+    Text
+    // It ends the line
+    Block
+}
+
+priv fn line_part(state: LayoutState, node_id: u32, white_space: WhiteSpace) -> LinePart {
+    let kind = state.dom.nodes[node_id.to_u64()].kind
+    if kind == NodeKind.Text {
+        let text = state.dom.node_text(node_id)
+        let is_shown = match white_space {
+            WhiteSpace.Normal | WhiteSpace.Nowrap => false
+            WhiteSpace.PreLine => text.contains("\n")
+            _ => true
+        }
+        return if is_shown || !is_ascii_whitespace_only(text) { LinePart.Text } else { LinePart.None }
+    }
+    let tag = state.dom.node_tag(node_id)
+    if kind != NodeKind.Element || is_skipped_tag(tag) { return LinePart.None }
+    let st = state.styled.pool.styles[state.styled.node_style_id(node_id).to_u64()]
+    if st.display == Display.None || st.position == Position.Absolute || st.position == Position.Fixed
+        || !st.running_name.is_empty()
+    {
+        return LinePart.None
+    }
+    if st.float != FloatKind.None { return LinePart.Float }
+    if tag == "br" { return LinePart.Text }
+    if is_inline_level_display(st.display) || st.display == Display.Contents {
+        return LinePart.Inline
+    }
+    LinePart.Block
+}
+
+// The first sibling from `first` on that ends the line, and whether the ones before it need a block together:
+// they have text, or an inline element with a float or another one next to it.
+priv fn siblings_on_line(state: LayoutState, first: u32, parent_sid: u32) -> (u32, bool) {
+    let white_space = state.styled.pool.styles[parent_sid.to_u64()].white_space
+    let has_text = false
+    let inline_count: u64 = 0u64
+    let float_count: u64 = 0u64
+    let sib = first
+    while sib != DOM_NONE {
+        match line_part(state, sib, white_space) {
+            LinePart.None => {}
+            LinePart.Float => float_count += 1u64
+            LinePart.Inline => inline_count += 1u64
+            LinePart.Text => has_text = true
+            LinePart.Block => break
+        }
+        sib = state.dom.next_sibling(sib)
+    }
+    (sib, has_text || inline_count > 1u64 || inline_count == 1u64 && float_count > 0u64)
+}
+
+// Lays out the siblings from `first` up to `end` as one anonymous block, which has a node of its own for so long.
+priv fn layout_anonymous_block_into(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    first: u32,
+    end: u32,
+    parent_id: u32,
+    avail_w: f64,
+    avail_h: f64,
+    mut out: Vec<LayoutBox>,
+) -> () {
+    let last = first
+    while state.dom.next_sibling(last) != end { last = state.dom.next_sibling(last) }
+    let node_id = state.dom.nodes.len()
+    let st = state.styled.pool.get(anonymous_item_style(mut state, state.styled.node_style_id(parent_id)))
+    // The siblings after it are laid out without its floats, so it is as tall as they are.
+    st.display = Display.FlowRoot
+    vpush_u32(mut state.styled.node_style, state.styled.pool.intern(move st))
+    state.dom.nodes.push(DomNode {
+        parent: parent_id
+        first_child: first
+        next_sibling: DOM_NONE
+        data_start: 0u32
+        data_len: 0u32
+        tag_id: 0u16
+        kind: NodeKind.Element
+        is_svg: false
+    })
+    state.dom.nodes[last.to_u64()].next_sibling = DOM_NONE
+    let first_new = out.len()
+    layout_element_into(mut state, mut fonts, node_id.to_u32(), avail_w, avail_h, "", .None, mut out)
+    state.dom.nodes[last.to_u64()].next_sibling = end
+    state.dom.nodes.truncate(node_id)
+    state.styled.node_style.truncate(node_id)
+    // White space alone makes no block, so the margins next to it still collapse.
+    if out.len() > first_new && out[first_new].children.is_empty() && out[first_new].rect.h == 0.0 { out.truncate(first_new) }
+}
+
+// Lays out the siblings from `first` on that are parsed after `min_node_id`, each in its own box.
+// Text and inline elements between two blocks share an anonymous one.
+priv fn layout_siblings_into(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    first: u32,
+    min_node_id: u32,
+    parent_id: u32,
+    avail_w: f64,
+    avail_h: f64,
+    mut out: Vec<LayoutBox>,
+) -> () {
+    let parent_sid = state.styled.node_style_id(parent_id)
+    let sib = first
+    while sib != DOM_NONE && sib < min_node_id { sib = state.dom.next_sibling(sib) }
+    while sib != DOM_NONE {
+        let (end, share_block) = siblings_on_line(state, sib, parent_sid)
+        if share_block {
+            layout_anonymous_block_into(mut state, mut fonts, sib, end, parent_id, avail_w, avail_h, mut out)
+        } else {
+            while sib != end {
+                layout_sibling_into(mut state, mut fonts, sib, avail_w, avail_h, mut out)
+                sib = state.dom.next_sibling(sib)
+            }
+        }
+        if end == DOM_NONE { break }
+        layout_sibling_into(mut state, mut fonts, end, avail_w, avail_h, mut out)
+        sib = state.dom.next_sibling(end)
+    }
+}
+
+priv fn layout_sibling_into(
+    mut state: LayoutState,
+    mut fonts: FontRegistry,
+    node_id: u32,
+    avail_w: f64,
+    avail_h: f64,
+    mut out: Vec<LayoutBox>,
+) -> () {
+    if state.dom.nodes[node_id.to_u64()].kind != NodeKind.Element { return }
+    let sid = state.styled.node_style_id(node_id)
+    let st = state.styled.pool.styles[sid.to_u64()]
+    if st.display == Display.None { return }
+    if st.position == Position.Fixed || st.position == Position.Absolute {
+        let is_fixed = st.position == Position.Fixed
+        let b = position_absolute_box(
+            mut state, mut fonts, node_id, state.initial_cb, "", [], false, false, 0.0, 0.0, 0.0, 0.0,
+        )
+        if is_fixed {
+            push_box(mut state.fixed_boxes, move b)
+        } else {
+            b.flags |= BOX_FLAG_ICB_ABS
+            push_box(mut out, move b)
+        }
+    } else if !st.running_name.is_empty() {
+        let rid = layout_running_entry(mut state, mut fonts, node_id, sid, "")
+        let marker = empty_box_sid(BoxKind.Block, sid)
+        let meidx = box_extra_ensure(mut marker, mut state.extras)
+        state.extras[meidx].running_id = rid
+        push_box(mut out, move marker)
+    } else {
+        let first_new = out.len()
+        layout_element_into(mut state, mut fonts, node_id, avail_w, avail_h, "", .None, mut out)
+        for ti in first_new..out.len() {
+            let dx = box_margin(out[ti], state.edges).left - out[ti].rect.x
+            if std.f64.abs(dx) > 0.0001 {
+                shift_box_tree(mut state, mut out[ti], dx, 0.0)
+            }
+        }
+    }
+}
+
 // Lay out a batch of top-level streaming block children of `body_id` (node_id >= min_node_id).
 pub fn lazy_layout_block_batch(
     mut lazy: LazyTableContext,
@@ -28124,43 +28290,8 @@ pub fn lazy_layout_block_batch(
     let state = lazy_ctx_into_layout_state(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
-    let bsib = state.dom.first_child(body_id)
-    while bsib != DOM_NONE {
-        if bsib >= min_node_id && state.dom.nodes[bsib.to_u64()].kind == NodeKind.Element {
-            let bsid = state.styled.node_style_id(bsib)
-            let bst = state.styled.pool.styles[bsid.to_u64()]
-            if bst.display != Display.None {
-                if bst.position == Position.Fixed {
-                    let fb = position_absolute_box(
-                        mut state, mut fonts, bsib, state.initial_cb, "", [], false, false, 0.0, 0.0, 0.0, 0.0,
-                    )
-                    push_box(mut state.fixed_boxes, move fb)
-                } else if bst.position == Position.Absolute {
-                    let ab = position_absolute_box(
-                        mut state, mut fonts, bsib, state.initial_cb, "", [], false, false, 0.0, 0.0, 0.0, 0.0,
-                    )
-                    ab.flags |= BOX_FLAG_ICB_ABS
-                    push_box(mut out, move ab)
-                } else if !bst.running_name.is_empty() {
-                    let rid = layout_running_entry(mut state, mut fonts, bsib, bsid, "")
-                    let marker = empty_box_sid(BoxKind.Block, bsid)
-                    let meidx = box_extra_ensure(mut marker, mut state.extras)
-                    state.extras[meidx].running_id = rid
-                    push_box(mut out, move marker)
-                } else {
-                    let first_new = out.len()
-                    layout_element_into(mut state, mut fonts, bsib, content_w, content_h, "", .None, mut out)
-                    for ti in first_new..out.len() {
-                        let dx = box_margin(out[ti], state.edges).left - out[ti].rect.x
-                        if std.f64.abs(dx) > 0.0001 {
-                            shift_box_tree(mut state, mut out[ti], dx, 0.0)
-                        }
-                    }
-                }
-            }
-        }
-        bsib = state.dom.next_sibling(bsib)
-    }
+    let first = state.dom.first_child(body_id)
+    layout_siblings_into(mut state, mut fonts, first, min_node_id, body_id, content_w, content_h, mut out)
     layout_state_back_to_lazy_ctx(
         move state, mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, mut fonts,
     )
@@ -28278,6 +28409,7 @@ pub fn lazy_table_layout_eof_tail_wrapped(
         // trailing siblings at each level with that level's exact content width!
         let cur_anchor = table_id
         let lvl: u64 = 0u64
+        let level_boxes: Vec<LayoutBox> = []
         while cur_anchor != DOM_NONE && lvl < 64u64 {
             let par_opt = state.dom.node_parent(cur_anchor)
             let lvl_w = if lvl < wrapper_ws.len() {
@@ -28287,45 +28419,14 @@ pub fn lazy_table_layout_eof_tail_wrapped(
             } else {
                 state.initial_cb.w
             }
-            let level_boxes: Vec<LayoutBox> = []
-            let bsib = state.dom.next_sibling(cur_anchor)
-            while bsib != DOM_NONE {
-                if bsib >= min_node_id && state.dom.nodes[bsib.to_u64()].kind == NodeKind.Element {
-                    let bsid = state.styled.node_style_id(bsib)
-                    let bst = state.styled.pool.styles[bsid.to_u64()]
-                    if bst.display != Display.None {
-                        if bst.position == Position.Fixed {
-                            let fb = position_absolute_box(
-                                mut state, mut fonts, bsib, state.initial_cb, "", [], false, false, 0.0, 0.0, 0.0, 0.0,
-                            )
-                            push_box(mut state.fixed_boxes, move fb)
-                        } else if bst.position == Position.Absolute {
-                            let ab = position_absolute_box(
-                                mut state, mut fonts, bsib, state.initial_cb, "", [], false, false, 0.0, 0.0, 0.0, 0.0,
-                            )
-                            ab.flags |= BOX_FLAG_ICB_ABS
-                            push_box(mut level_boxes, move ab)
-                        } else if !bst.running_name.is_empty() {
-                            let rid = layout_running_entry(mut state, mut fonts, bsib, bsid, "")
-                            let marker = empty_box_sid(BoxKind.Block, bsid)
-                            let meidx = box_extra_ensure(mut marker, mut state.extras)
-                            state.extras[meidx].running_id = rid
-                            push_box(mut level_boxes, move marker)
-                        } else {
-                            let first_new = level_boxes.len()
-                            layout_element_into(mut state, mut fonts, bsib, lvl_w, content_h, "", .None, mut level_boxes)
-                            for ti in first_new..level_boxes.len() {
-                                let dx = box_margin(level_boxes[ti], state.edges).left - level_boxes[ti].rect.x
-                                if std.f64.abs(dx) > 0.0001 {
-                                    shift_box_tree(mut state, mut level_boxes[ti], dx, 0.0)
-                                }
-                            }
-                        }
-                    }
-                }
-                bsib = state.dom.next_sibling(bsib)
+            let first = state.dom.next_sibling(cur_anchor)
+            layout_siblings_into(mut state, mut fonts, first, min_node_id, par_opt ?? DOM_NONE, lvl_w, content_h, mut level_boxes)
+            // An ancestor without a box has no level of its own.
+            if par_opt is .Some(box_id) && state.styled.pool.styles[state.styled.node_style_id(box_id).to_u64()].display == Display.Contents {
+                cur_anchor = box_id
+                continue
             }
-            trailing_levels.push(move level_boxes)
+            trailing_levels.push(std.mem.take(mut level_boxes))
             let .Some(par_id) = par_opt else { break }
             if state.dom.node_tag_is(par_id, "body") || state.dom.node_tag_is(par_id, "html") || par_id == 0u32 {
                 break

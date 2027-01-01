@@ -3701,9 +3701,9 @@ test "a streamed table with a body section before the long one is as wide as eve
     let res = render_html_to_pdf("<html><head><style>@page{size:300pt 240pt;margin:20pt}@page:left{size:420pt 240pt}body{margin:0;font:8pt/10pt sans-serif}table{width:100%;border-spacing:0;background:navy}td{padding:0;text-align:right}</style></head><body><div style='height:195pt'></div><table><tbody>$rows</tbody></table></body></html>", opts)
     let b = res.pdf_bytes.view_of()
     assert engine_test_text_pos(b, "ROW").len() == 130u64
-    // The background on the pages of each width, from the second page on
-    assert engine_test_count_ascii(b, "20.25 19.5 260.25 ") == (res.page_count - 1u32) / 2u32
-    assert engine_test_count_ascii(b, "20.25 19.5 380.25 ") == res.page_count / 2u32
+    // The background on the pages of each width, from the second page up to the last one, where it ends below the rows
+    assert engine_test_count_ascii(b, "20.25 19.5 260.25 ") == (res.page_count - 2u32) / 2u32
+    assert engine_test_count_ascii(b, "20.25 19.5 380.25 ") == (res.page_count - 1u32) / 2u32
 }
 
 test "a tall row in a body section before the long one of a streamed table is split" {
@@ -3859,6 +3859,124 @@ test "engine synthesized small caps keep the source letters in the text layer" {
     let b = sc.pdf_bytes.view_of()
     assert engine_test_bytes_contains_ascii(b, "/ActualText <FEFF0076>")
     assert engine_test_count_ascii(b, "/ActualText") == 1u32
+}
+
+// Where `words` are in a document with `body`, and how many pages it has
+priv fn engine_test_places(css: str, body: str, words: [str]) -> (Vec<Vec<(f64, f64)>>, u32) {
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}$css</style></head><body>$body</body></html>", opts)
+    let places: Vec<Vec<(f64, f64)>> = []
+    for w in words { places.push(engine_test_text_pos(res.pdf_bytes.view_of(), w)) }
+    (places, res.page_count)
+}
+
+priv fn engine_test_rows(n: u64, row: str = "<tr><td>ROW</td></tr>") -> str {
+    let rows = ""
+    for _ in 0..n { rows.push(row) }
+    rows
+}
+
+test "what follows a streamed table is placed as after a short one" {
+    // 20 rows fit on a page, so the last row is at the same height.
+    let short = engine_test_rows(90u64)
+    let long = engine_test_rows(130u64)
+    let words: [str] = ["LOOSE", "BOLD", "TAIL", "PARA", "MADE"]
+    for (css, start, end) in [
+        ("", "", "LOOSE<b>BOLD</b>TAIL<p>PARA</p>"),
+        ("", "", "<p>PARA</p>LOOSE<br>TAIL"),
+        ("", "", "<br><p>PARA</p>"),
+        ("", "", "<b>BOLD</b> <i>TAIL</i>"),
+        ("", "", "<p style='margin:20pt 0'>PARA</p> <p style='margin:20pt 0'>TAIL</p>"),
+        ("", "", "LOOSE<b>BOLD<p>PARA</p></b>TAIL"),
+        ("", "", "<span style='float:right'>BOLD</span>LOOSE"),
+        ("", "", "<span style='float:right'>BOLD</span><i>LOOSE</i>"),
+        ("", "", "<div style='float:left'>BOLD<br>BOLD<br>BOLD</div><br><p style='clear:both'>PARA</p>"),
+        ("main{padding:0 20pt;text-align:right}", "<div><main>", "LOOSE<b>BOLD</b></main>TAIL</div>PARA"),
+        ("main{white-space:pre}", "<main>", "\n\n<p>PARA</p></main>"),
+        ("main::after{content:'MADE';display:block;margin-top:5pt}", "<main>", "<p>PARA</p></main>"),
+        ("section{display:contents}", "<section>", "<p>PARA</p></section><p>TAIL</p>"),
+    ] {
+        let (expected, _) = engine_test_places(css, "$start<table>$short</table>$end", words)
+        let (found, _) = engine_test_places(css, "$start<table>$long</table>$end", words)
+        let count: u64 = 0u64
+        for e in expected { count += e.len() }
+        assert count > 0u64
+        assert found == expected
+    }
+    // Fixed content in a positioned box is kept.
+    for outer in ["absolute", "fixed"] {
+        let (p, _) = engine_test_places("", "<table>$long</table><div style='position:$outer'>LOOSE<p style='position:fixed'>BOLD</p></div>TAIL", words)
+        assert p[0].len() == 1u64 && p[1].len() == 1u64 && p[2].len() == 1u64
+    }
+}
+
+test "text between the blocks of a long document is kept on its line" {
+    let blocks = engine_test_rows(300u64, "<p>ROW</p>")
+    let (p, _) = engine_test_places("", "${blocks}LOOSE<b>BOLD</b>TAIL${blocks}PARA", ["LOOSE", "BOLD", "TAIL", "PARA"])
+    for w in p { assert w.len() == 1u64 }
+    assert p[0][0].1 == p[1][0].1 && p[1][0].1 == p[2][0].1
+    // The line has the 128th element, where a part of the document may end.
+    for n in 120u64..130u64 {
+        let before = engine_test_rows(n, "<p>ROW</p>")
+        let (q, _) = engine_test_places("", "${before}LOOSE<b>BOLD</b>TAIL$blocks", ["LOOSE", "BOLD", "TAIL"])
+        assert q[0].len() == 1u64 && q[2].len() == 1u64
+        assert q[0][0].1 == q[1][0].1 && q[1][0].1 == q[2][0].1
+    }
+}
+
+test "cells of several lines far down a streamed table don't widen their column" {
+    let rows = engine_test_rows(135u64, "<tr><td>Row</td><td>COL</td></tr>")
+    for cell in [
+        "Line one<br>Line two<br>Line three",
+        "<div>Street</div><div>Street</div><div>Street</div>",
+        "<UL><LI>Street<LI>Street</UL>",
+        "<ul><li>Northwest</li><li>Southeast</li></ul>",
+        "LOCATIONS<ul><li>EAST</li><li>SW</li></ul>",
+        "<ul><li>Shipping<ul><li>North</li><li>South</li></ul></li></ul>",
+        "ALASKA<br>OREGON",
+        "Street&nbsp;&nbsp;&nbsp;&#10;1<br>Louisiana",
+        // The widest text isn't the longest.
+        "California<br>California</td><td></td></tr><tr><td>OKLAHOMA<br>Louisiana",
+    ] {
+        let row = "<tr><td>$cell</td><td>COL</td></tr>"
+        let css = "table{width:60pt}"
+        let (early, _) = engine_test_places(css, "<table>$row$rows</table>", ["COL"])
+        let (late, _) = engine_test_places(css, "<table>$rows$row</table>", ["COL"])
+        assert early[0].len() == 136u64 && late[0].len() == 136u64
+        assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
+    }
+}
+
+test "what follows a streamed table is placed as after a short one if the pages differ" {
+    let words: [str] = ["LOOSE", "PARA", "TAIL"]
+    // With 40 rows more, the last one is two pages later.
+    for (css, rows, start, end) in [
+        ("@page:first{margin:40pt}", 110u64, "", "LOOSE<p>PARA</p>"),
+        ("@page:left{margin:10pt 20pt 30pt}p{text-align:right}", 110u64, "<main>", "<p>PARA</p></main>TAIL"),
+        ("@page:first{margin:40pt}table{break-after:page}", 110u64, "", "<p>PARA</p>"),
+        ("@page:first{margin:40pt}main{break-after:page}", 110u64, "<main>", "</main><p>PARA</p>"),
+        ("@page slim{size:180pt 240pt}p{page:slim}", 110u64, "", "<div><p>PARA</p></div>"),
+    ] {
+        let (expected, n) = engine_test_places(css, "$start<table>${engine_test_rows(rows)}</table>$end", words)
+        let (found, m) = engine_test_places(css, "$start<table>${engine_test_rows(rows + 40u64)}</table>$end", words)
+        assert m == n + 2u32 && expected[1].len() == 1u64
+        assert found == expected
+    }
+    // It fits on the narrowest page that it may be on, whichever that is.
+    for css in [
+        "@page:left{size:180pt 240pt}",
+        "@page:right{size:180pt 240pt}",
+        "@page{size:180pt 240pt}@page wide{size:400pt 240pt}section{page:wide}p{break-before:page}",
+    ] {
+        for rows in [130u64, 150u64, 159u64] {
+            let (places, _) = engine_test_places(
+                "${css}main{text-align:right}",
+                "<section>A</section><main><table>${engine_test_rows(rows)}</table><p>PARA</p><p>TAIL</p></main>", ["PARA", "TAIL"],
+            )
+            for p in places { assert p.len() == 1u64 && p[0].0 > 100.0 && p[0].0 < 160.0 }
+        }
+    }
 }
 
 test "phase1a streamed table with opacity gradients blend modes and svg header template never falls back" {
