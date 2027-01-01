@@ -1141,6 +1141,16 @@ priv fn HtmlBuilder.extract_meta_from_range(mut b: HtmlBuilder, attr_start: u32,
         }
         i += 1
     }
+    if name_val == "creator" {
+        b.meta.creator = content_val
+        b.meta.is_creator_set = true
+        return
+    }
+    if name_val == "producer" {
+        b.meta.producer = content_val
+        b.meta.is_producer_set = true
+        return
+    }
     if content_val.is_empty() {
         return
     }

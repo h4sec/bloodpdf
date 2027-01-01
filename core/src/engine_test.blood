@@ -5118,3 +5118,23 @@ test "test_reg182_painted_body_large_top_margin_not_clipped_off_page" {
         assert pos.len() == 1u64 && pos[0].1 > 0.0 && pos[0].1 < 300.0
     }
 }
+
+test "engine writes the creator and producer a document names, and its own when it names none" {
+    let opts = RenderOptions.default()
+
+    let named = render_html_to_pdf("""
+        <html><head><meta name="creator" content="Acme Billing"><meta name="producer" content="Acme (EU)"></head><body>x</body></html>
+    """, opts)
+    assert engine_test_bytes_contains_ascii(named.pdf_bytes.view_of(), "/Creator (Acme Billing)")
+    assert engine_test_bytes_contains_ascii(named.pdf_bytes.view_of(), "/Producer (Acme \\(EU\\))")
+    assert !engine_test_bytes_contains_ascii(named.pdf_bytes.view_of(), "bloodpdf")
+
+    let empty = render_html_to_pdf("""
+        <html><head><meta name="creator" content=""><meta name="producer" content=""></head><body>x</body></html>
+    """, opts)
+    assert engine_test_bytes_contains_ascii(empty.pdf_bytes.view_of(), "/Creator () /Producer ()")
+
+    let unnamed = render_html_to_pdf("<html><head></head><body>x</body></html>", opts)
+    assert engine_test_bytes_contains_ascii(unnamed.pdf_bytes.view_of(), "/Creator (${BLOODPDF_CREATOR})")
+    assert engine_test_bytes_contains_ascii(unnamed.pdf_bytes.view_of(), "/Producer (bloodpdf ")
+}

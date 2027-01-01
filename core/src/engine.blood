@@ -145,10 +145,10 @@ priv fn build_doc_meta(dom: DomTree, options: RenderOptions) -> DocumentMeta {
     if !options.author.is_empty() {
         meta.author = options.author.clone()
     }
-    if meta.creator.is_empty() {
+    if meta.creator.is_empty() && !meta.is_creator_set {
         meta.creator = BLOODPDF_CREATOR
     }
-    if meta.producer.is_empty() {
+    if meta.producer.is_empty() && !meta.is_producer_set {
         meta.producer = BLOODPDF_PRODUCER
     }
     meta

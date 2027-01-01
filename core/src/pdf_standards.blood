@@ -749,8 +749,8 @@ pub fn build_xmp_metadata_packet_with_attachments(
     iso_date: str,
     attachments: [PdfAttachment],
 ) -> Vec<u8> {
-    let creator = if !meta.creator.is_empty() { meta.creator } else { BLOODPDF_CREATOR }
-    let producer = if !meta.producer.is_empty() { meta.producer } else { BLOODPDF_PRODUCER }
+    let creator = if meta.is_creator_set || !meta.creator.is_empty() { meta.creator } else { BLOODPDF_CREATOR }
+    let producer = if meta.is_producer_set || !meta.producer.is_empty() { meta.producer } else { BLOODPDF_PRODUCER }
 
     let b = std.bytes.Bytes.with_capacity(2048u64)
     // xpacket header with UTF-8 BOM (EF BB BF)

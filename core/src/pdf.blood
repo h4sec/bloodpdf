@@ -6221,8 +6221,8 @@ priv fn build_info_dict_bytes(meta: DocumentMeta, pdf_date: str) -> Vec<u8> {
     push_opt_info_field(mut info_b, " /Author ", meta.author)
     push_opt_info_field(mut info_b, " /Subject ", meta.subject)
     push_opt_info_field(mut info_b, " /Keywords ", meta.keywords)
-    let creator = if !meta.creator.is_empty() { meta.creator } else { BLOODPDF_CREATOR }
-    let producer = if !meta.producer.is_empty() { meta.producer } else { BLOODPDF_PRODUCER }
+    let creator = if meta.is_creator_set || !meta.creator.is_empty() { meta.creator } else { BLOODPDF_CREATOR }
+    let producer = if meta.is_producer_set || !meta.producer.is_empty() { meta.producer } else { BLOODPDF_PRODUCER }
     b_str(mut info_b, " /Creator ")
     push_pdf_text_string(mut info_b, creator)
     b_str(mut info_b, " /Producer ")
