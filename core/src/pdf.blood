@@ -2425,19 +2425,26 @@ priv fn compute_blur_grid(
     y1: f64,
     sigma: f64,
 ) -> (f64, f64, f64, f64, u64, u64, f64, f64) {
+    if !(sigma >= 0.0 && sigma < 1.0e30) {
+        return (x0, y0, 0.0, 0.0, 0u64, 0u64, 0.0, 0.0)
+    }
     let pad = std.f64.ceil(sigma * 3.0) + 1.0
     let (bx0, by0, bx1, by1) = snap_blur_bounds_to_grid(ctm, x0 - pad, y0 - pad, x1 + pad, y1 + pad)
     let bw = bx1 - bx0
     let bh = by1 - by0
-    if bw <= 0.0 || bh <= 0.0 {
+    if !(bw > 0.0 && bh > 0.0 && bw < 1.0e30 && bh < 1.0e30) {
         return (bx0, by0, 0.0, 0.0, 0u64, 0u64, 0.0, 0.0)
     }
     let max_dim = f64_max(bw, bh)
     let target_scale = 1.0 / 0.24
     let cap_px = if bw * bh <= 60000.0 { 1200.0 } else { 512.0 }
-    let scale = f64_clamp(f64_min(target_scale, cap_px / f64_max(1.0, max_dim)), 0.5, target_scale)
-    let mw = std.num.max(2u64, std.f64.floor(bw * scale + 0.5).to_u64())
-    let mh = std.num.max(2u64, std.f64.floor(bh * scale + 0.5).to_u64())
+    let scale = f64_min(target_scale, cap_px / f64_max(1.0, max_dim))
+    if !(scale > 0.0) {
+        return (bx0, by0, 0.0, 0.0, 0u64, 0u64, 0.0, 0.0)
+    }
+    let cap_u = cap_px.to_u64()
+    let mw = std.num.min(cap_u, std.num.max(2u64, std.f64.floor(bw * scale + 0.5).to_u64()))
+    let mh = std.num.min(cap_u, std.num.max(2u64, std.f64.floor(bh * scale + 0.5).to_u64()))
     (bx0, by0, bw, bh, mw, mh, mw.to_f64() / bw, mh.to_f64() / bh)
 }
 
