@@ -585,7 +585,7 @@ test "a page break in a table cell loses no lines that go on below the row" {
     }
 }
 
-test "page breaks that are not taken out of a table cell work as before" {
+test "page breaks in table cells give the right pages" {
     let (row, next) = ("<tr><td>First</td></tr><tr style='height:40pt'>", "<tr style='height:40pt'><td>Next</td></tr>")
     let head = "<thead><tr><td>Head</td></tr></thead>"
     let avoid = "<td style='padding:10pt 0'><div style='break-inside:avoid'>Alpha<br>Beta<br>Gamma<br>Delta</div></td>"
@@ -628,6 +628,9 @@ test "page breaks that are not taken out of a table cell work as before" {
             "First Alpha Side Next"),
         ("<tr><td>First</td></tr><tr><td><div style='container-type:size;height:20pt'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
             "First Alpha Side Next"),
+        // A break at the end of one of several cells ends the page, also if the next row avoids one
+        ("<tr style='height:40pt'><td>First</td></tr><tr style='height:40pt'><td><div class='b'>Alpha</div></td><td>Side</td></tr><tr style='height:40pt;break-before:avoid'><td>Next</td></tr>",
+            "First Alpha Side|Next"),
         // A footnote has its room below the lines
         ("<tr><td>First</td></tr><tr><td><div class='b'>Alpha<span style='float:footnote'>Note<br>Note<br>End</span><br>Beta<br>Gamma</div></td></tr><tr><td>Next</td></tr>",
             "First|Alpha Note End|Beta Gamma|Next"),

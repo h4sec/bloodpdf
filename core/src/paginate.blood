@@ -9019,6 +9019,7 @@ priv fn Paginator.place_table(
             if ri + 1u64 < total_rows {
                 let nxt_brk_before = p.style_pool.styles[body_rows[ri + 1u64].style_id.to_u64()].break_before
                 let cur_forced = is_forced_break(ri_brk_after)
+                for ce in cell_ends { cur_forced = cur_forced || ce.0 == ri }
                 let nxt_forced = is_forced_break(nxt_brk_before)
                 let avoid_edge = ri_brk_after == BreakValue.Avoid || nxt_brk_before == BreakValue.Avoid
                 if !cur_forced && !nxt_forced && avoid_edge {
