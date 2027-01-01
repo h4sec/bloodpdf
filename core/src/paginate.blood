@@ -8503,7 +8503,8 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
         if leading { cleared.break_before = BreakValue.Auto } else { cleared.break_after = BreakValue.Auto }
         b.style_id = styles.intern(move cleared)
     }
-    if depth >= MAX_PAGINATE_DEPTH || multicol || is_atomic_kind(b.kind) || is_table_box(b.kind)
+    // Boxes nested deeper are not cut at the end of a page, and need the break themselves.
+    if depth >= 32u32 || multicol || is_atomic_kind(b.kind) || is_table_box(b.kind)
         || b.kind == BoxKind.Grid || b.kind == BoxKind.Flex
     {
         return brk
