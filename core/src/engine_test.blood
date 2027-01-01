@@ -3955,6 +3955,7 @@ test "cells with boxes side by side far down a streamed table widen their column
         ("li{display:inline-block}", "<ul><li>CALIFORNIA</li><li>LOUISIANA</li></ul>"),
         (".a .row{display:flex}", "<div class='b row'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
+        (".a\\=b{column-width:30pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
     ] {
         let style = "table{width:60pt}td{white-space:nowrap}$css"
@@ -3965,7 +3966,7 @@ test "cells with boxes side by side far down a streamed table widen their column
     }
     // Rules for other elements leave a cell its lines.
     let style = "table{width:60pt}header{display:flex}p::after{display:flex}"
-    let cell = "<p>California</p><p>California</p>"
+    let cell = "<p class='float column'>California</p><p style='color:red'>California</p>"
     let (early, _) = engine_test_places(style, "<table><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
     let (late, _) = engine_test_places(style, "<table>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
     assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
@@ -3986,12 +3987,16 @@ test "what follows a streamed table is placed as after a short one if the pages 
         assert m == n + 2u32 && expected[1].len() == 1u64
         assert found == expected
     }
-    // The box that a wrapper generates at its end is as wide as its page.
+    // A box at the end of a wrapper is as wide as its page, or as a wrapper with a width.
     let opts = RenderOptions.default()
     opts.compress = false
-    for rows in [110u64, 150u64] {
-        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:first{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td{padding:0}main::after{content:'A';display:block;background:#eee}</style></head><body><main><table>${engine_test_rows(rows)}</table></main></body></html>", opts)
-        assert engine_test_count_ascii(res.pdf_bytes.view_of(), "20.25 109.5 260.25 10.5 re") == 1u32
+    for (css, width) in [("", "260.25"), ("main{width:160pt}", "159.75")] {
+        for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee}", "<p>A</p>")] {
+            for rows in [110u64, 130u64, 150u64] {
+                let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:first{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}$css$made</style></head><body><main><table>${engine_test_rows(rows)}</table>$end</main></body></html>", opts)
+                assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
+            }
+        }
     }
     // It fits on the narrowest page that it may be on, whichever that is.
     for css in [

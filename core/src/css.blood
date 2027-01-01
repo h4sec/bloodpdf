@@ -14189,7 +14189,7 @@ pub fn CssStyleSession.side_by_side_names(s: CssStyleSession) -> Map<str, bool> 
             let value = std.text.ascii_lower_str(d.value).trim()
             if std.text.eq_ignore_ascii_case(d.property, "display") && !packed_str_has(";block;none;list-item;flow-root;", value)
                 || std.text.eq_ignore_ascii_case(d.property, "float") && value != "none"
-                || std.text.eq_ignore_ascii_case(d.property, "columns") || std.text.eq_ignore_ascii_case(d.property, "column-count")
+                || packed_str_has(";columns;column-count;column-width;", std.text.ascii_lower_str(d.property))
             { break true }
         } else { false }
         if !side_by_side { continue }
