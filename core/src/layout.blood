@@ -2890,6 +2890,16 @@ priv fn resolve_word_run_font(
     fonts.resolve_for_codepoint_with_primary(primary_fid, s.font_family, s.font_weight, s.font_style, cp)
 }
 
+// Chromium synthesizes a missing narrow no-break space from the current font
+// before searching the fallback stack. A real glyph keeps its own advance.
+priv fn needs_narrow_space(fonts: FontRegistry, primary: u32, cp: u32) -> bool {
+    cp == 0x202F && !fonts.has_glyph(primary, cp) && fonts.has_glyph(primary, 32u32)
+}
+
+priv fn narrow_space_width(fonts: FontRegistry, primary: u32, s: ComputedStyle) -> f64 {
+    fonts.measure_text(primary, " ", s.font_size, 0.0, s.ligatures, s.numeric) * 0.5
+}
+
 // Use identical font and cluster boundaries for intrinsic sizing and layout.
 priv fn fallback_run(fonts: FontRegistry, primary: u32, s: ComputedStyle, text: str, start: u64) -> (u32, u64, u16) {
     let (cp, next) = font_next_utf8_cp(text, start)
@@ -2917,6 +2927,7 @@ priv fn fallback_run(fonts: FontRegistry, primary: u32, s: ComputedStyle, text: 
     let i = next
     while i < text.len() {
         let (c, stop) = font_next_utf8_cp(text, i)
+        if needs_narrow_space(fonts, primary, c) { break }
         if emoji_end(text, c, stop) > stop || c == 0x20E3 || emoji_modifier(c) { break }
         if c != 0x200C && c != 0x200D && !(text_is_combining_mark(c) && fonts.has_glyph(fid, c))
             && fonts.resolve_for_codepoint_with_primary(primary, s.font_family, s.font_weight, s.font_style, c) != fid { break }
@@ -2940,6 +2951,11 @@ priv fn measure_text_with_fallback(
     while i < n {
         let (cp, next) = font_next_utf8_cp(text, i)
         if cp == 0x20E3 || emoji_modifier(cp) { i = next; continue }
+        if needs_narrow_space(fonts, primary_fid, cp) {
+            total += narrow_space_width(fonts, primary_fid, s) + s.letter_spacing
+            i = next
+            continue
+        }
         let (fid, end, gid) = fallback_run(fonts, primary_fid, s, text, i)
         if gid != 0 {
             total += emoji_width(fonts, fid, gid, s.font_size, s.letter_spacing)
@@ -6079,6 +6095,19 @@ priv fn push_word_atom_fallback(
     while wi < wn {
         let (cp, next) = font_next_utf8_cp(word, wi)
         if cp == 0x20E3 || emoji_modifier(cp) { wi = next; continue }
+        if needs_narrow_space(fonts, primary_fid, cp) {
+            // Draw a space with half its normal advance. Keep a Word atom so the
+            // gap neither collapses nor wraps, and preserve U+202F for extraction.
+            let half = narrow_space_width(fonts, primary_fid, s)
+            let gap = props
+            gap.word_spacing = -half
+            push_styled_atom(mut atoms, InlineAtomKind.Word { text: " " }, gap, sp_sid, dec_sid,
+                primary_fid, half + s.letter_spacing, ascent, descent, lh, pctx, link_href, span_chrome, pad_t, pad_b)
+            let idx = atoms.len() - 1u64
+            atoms[idx].actual_text = word[wi..next].clone()
+            wi = next
+            continue
+        }
         let (fid, end, gid) = fallback_run(fonts, primary_fid, s, word, wi)
         let seg = word[wi..end].clone()
         wi = end
