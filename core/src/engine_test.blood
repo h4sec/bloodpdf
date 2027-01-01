@@ -5118,3 +5118,13 @@ test "test_reg182_painted_body_large_top_margin_not_clipped_off_page" {
         assert pos.len() == 1u64 && pos[0].1 > 0.0 && pos[0].1 < 300.0
     }
 }
+
+test "engine writes a given creation date without a PDF standard, and none when it is not given" {
+    let dated_opts = RenderOptions.default()
+    dated_opts.creation_date = "2027-03-04T05:06:07Z"
+    let dated = render_html_to_pdf("<html><body>x</body></html>", dated_opts)
+    assert engine_test_bytes_contains_ascii(dated.pdf_bytes.view_of(), "/CreationDate (D:20270304050607Z) /ModDate (D:20270304050607Z)")
+
+    let undated = render_html_to_pdf("<html><body>x</body></html>", RenderOptions.default())
+    assert !engine_test_bytes_contains_ascii(undated.pdf_bytes.view_of(), "/CreationDate")
+}
