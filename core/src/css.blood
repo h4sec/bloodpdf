@@ -10212,6 +10212,16 @@ priv fn css_clear_pos_expr(mut exprs: Vec<PositionExpr>, prop: str) {
     }
 }
 
+// Drops the expression of `prop`, or takes the parent's if it is inherited.
+priv fn css_reset_pos_expr(mut exprs: Vec<PositionExpr>, parent_exprs: [PositionExpr], prop: str, v_lower: str) {
+    css_clear_pos_expr(mut exprs, prop)
+    if v_lower == "inherit" {
+        for expr in parent_exprs {
+            if expr.property == prop { exprs.push(expr.clone()) }
+        }
+    }
+}
+
 priv fn css_set_pos_expr(mut exprs: Vec<PositionExpr>, prop: str, val: str, ctx: CssEvalCtx) {
     css_clear_pos_expr(mut exprs, prop)
     let vl = std.text.ascii_lower_str(val.trim())
@@ -10338,12 +10348,8 @@ priv fn css_track_deferred_pos_exprs(
     ctx: CssEvalCtx,
 ) {
     if css_decl_mask_has(CSS_DEFERRED_LEN_MASK, pid) {
-        css_clear_pos_expr(mut exprs, prop)
-        if v_lower == "inherit" {
-            for expr in parent_exprs {
-                if expr.property == prop { exprs.push(expr.clone()) }
-            }
-        } else if v_lower != "initial" && v_lower != "unset" {
+        css_reset_pos_expr(mut exprs, parent_exprs, prop, v_lower)
+        if v_lower != "inherit" && v_lower != "initial" && v_lower != "unset" {
             css_set_pos_expr(mut exprs, prop, val, ctx)
         }
         return
@@ -10353,7 +10359,7 @@ priv fn css_track_deferred_pos_exprs(
         24 => css_track_4side_pos_exprs(mut exprs, "padding-", val, ctx)
         19 => css_track_4side_pos_exprs(mut exprs, "margin-", val, ctx)
         // The basis is noted when the values of the shorthand are read.
-        85 => css_clear_pos_expr(mut exprs, "flex-basis")
+        85 => css_reset_pos_expr(mut exprs, parent_exprs, "flex-basis", v_lower)
         146 | 147 | 148 | 149 | 151 | 152 => {
             let (p0, p1): (str, str) = match pid {
                 146 => if is_rtl { ("margin-right", "margin-left") } else { ("margin-left", "margin-right") }
