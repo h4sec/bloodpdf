@@ -497,6 +497,7 @@ test "a leading break moves a fitting row without tightening its height" {
         "<table><tr><td>First</td></tr><tr $h><td>Start</td><td $brk>Side</td></tr><tr><td>Next</td></tr></table>",
         "<table><tr><td>First</td></tr><tr $h><td><div><div $brk>Start</div></div></td></tr></table><div>Next</div>",
         "<div>First</div><table><tr $h><td><div><div $brk>Start</div></div></td></tr></table><div>Next</div>",
+        "<div>First</div><table><tr $h><td $brk><div>Start</div></td></tr></table><div>Next</div>",
     ] {
         let out = pt_run_paginate("""
         <style>@page { size: 240pt 200pt; margin: 0 }
@@ -521,15 +522,18 @@ test "a leading break moves a fitting row without tightening its height" {
 }
 
 test "a break at the end of one of several table cells comes after the row" {
-    // The first cell of the third row goes on to the next page, where the last row follows it.
+    // The first cell of the third row goes on to the next page, where the next row follows it: only a break in that cell counts.
     let out = pt_run_paginate("""
     <style>@page { size: 240pt 200pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } .a { break-after: page }</style>
     <table><tr><td>First</td><td>Side</td></tr>
     <tr><td>Second</td><td><div><div class="a">Side</div></div></td></tr>
     <tr><td><div style="height:150pt">Third</div><div>More<br>More<br>More<br>Rest</div></td><td><div class="a">Side</div></td></tr>
-    <tr><td>Last</td></tr></table>
+    <tr><td>Last</td></tr>
+    <tr><td><div style="height:120pt">Fourth</div><div class="a">More<br>More<br>More<br>End</div></td><td>Side</td></tr>
+    <tr><td>After</td></tr></table>
     """, RenderOptions.default())
-    assert out.pages.len() == 3
+    assert out.pages.len() == 5
+    assert pt_page_contains_text(out.pages[3], "End") && pt_page_contains_text(out.pages[4], "After")
     assert pt_page_contains_text(out.pages[0], "Second") && pt_page_contains_text(out.pages[1], "Third")
     assert pt_page_contains_text(out.pages[2], "Rest") && pt_page_contains_text(out.pages[2], "Last")
 }
@@ -569,7 +573,8 @@ test "a terminal break in a table cell does not repeat the header alone" {
     <table><thead><tr><td>Header</td></tr></thead>
     <tbody><tr><td><div style="break-after:page">Detail</div></td></tr></tbody></table>
     """
-    for html in [html, html.replace("<div", "<div><div").replace("</div>", "</div></div>")] {
+    let on_cell = html.replace(" style=\"break-after:page\"", "").replace("<tbody><tr><td>", "<tbody><tr><td style=\"break-after:page\">")
+    for html in [html, html.replace("<div", "<div><div").replace("</div>", "</div></div>"), on_cell] {
         let out = pt_run_paginate(html, RenderOptions.default())
         assert out.pages.len() == 1
         assert pt_page_contains_text(out.pages[0], "Detail")
