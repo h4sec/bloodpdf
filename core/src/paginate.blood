@@ -17134,7 +17134,6 @@ priv fn sess_flush_late_positioned(
             for fne in move fns {
                 sess.p.footnotes.push(.Some(move fne))
             }
-            had_late = true
             keep_pools = true
         }
         if !lazy.late_running_elements.is_empty() {
@@ -17142,7 +17141,6 @@ priv fn sess_flush_late_positioned(
             for ree in move res {
                 sess.p.running_elements.push(move ree)
             }
-            had_late = true
             keep_pools = true
         }
         sess.p.lazy_ctx = .Some(move lazy)
@@ -17357,6 +17355,7 @@ priv fn StreamingPaginatorSession.stream_loaded_rows_from(
             let can_brk0 = sess_can_break_here(sess)
             // As below, the spacing under the last row needs room if the pages differ.
             let avail_h = sess.p.remaining_h() - (if sess.p.pages_alike || sess.reserve_tfoot_h > 0.0 { 0.0 } else { sess.spacing_v })
+            sess.sync_footnote_counter()
             if sess.p.lazy_ctx is .Some(lazy) { late_mark = lazy_late_mark(lazy) }
             sess.p.layout_lazy_rows(sess.sec_idx, ri, avail_h, sess.spacing_v, sess.reserve_tfoot_h, tied_room, can_brk0, mut fonts, mut images)
         }
@@ -17446,6 +17445,7 @@ priv fn StreamingPaginatorSession.stream_loaded_rows_from(
                         next_ri = cur_ri
                         break
                     }
+                    sess.sync_footnote_counter()
                     let .Some(fresh_row) = sess.p.layout_lazy_row(sess.sec_idx, cur_ri, mut fonts, mut images) else {
                         bi += 1u64
                         continue
@@ -17650,25 +17650,32 @@ pub fn StreamingPaginatorSession.stream_table_end(
     let groups = if sess.p.lazy_ctx is .Some(lazy) {
         lazy_table_late_groups(lazy, sess.p.style_pool, tbody_id, min_node_id)
     } else { [] }
+    let footers: Vec<LateRowGroup> = []
+    for g in groups { if g.is_footer { footers.push(g) } }
     sess.note_next_group(groups.view_of(), 0u64)
     sess.stream_loaded_rows(mut fonts, mut images)
     for gi in 0..groups.len() {
         if groups[gi].is_footer { continue }
         let st = sess.p.style_pool.styles[groups[gi].style_id.to_u64()]
         let (brk_before, brk_after, bg) = (merge_break_values(sess.tbody_brk_after, st.break_before), st.break_after, st.background_color)
+        if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+            lazy_table_end_group(mut lazy, sess.sec_idx)
+            sess.p.lazy_ctx = .Some(move lazy)
+        }
+        let keep = st.break_inside == BreakValue.Avoid
+        let row_hs = if has_own_height(st) { sess.measure_rows(groups[gi..gi + 1u64], mut images, mut fonts) } else { [] }
         if sess.take_lazy_dom_and_styles() is .Some((dom, node_style, before, after)) {
-            if st.break_inside == BreakValue.Avoid {
-                // Each row stays with the one above it.
-                let is_first = true
+            if keep || !row_hs.is_empty() {
+                let ri = 0u64
                 let tr = dom.first_child(groups[gi].node_id)
                 while tr != DOM_NONE {
                     let tr_st = sess.p.style_pool.get(node_style[tr.to_u64()])
-                    if dom.node_tag_is(tr, "tr") {
-                        if !is_first && tr_st.break_before == BreakValue.Auto {
-                            tr_st.break_before = BreakValue.Avoid
-                            node_style[tr.to_u64()] = sess.p.style_pool.intern(move tr_st)
-                        }
-                        is_first = false
+                    if dom.node_tag_is(tr, "tr") && tr_st.display != Display.None {
+                        // Each row stays with the one above it.
+                        if keep && ri > 0u64 && tr_st.break_before == BreakValue.Auto { tr_st.break_before = BreakValue.Avoid }
+                        if ri < row_hs.len() { tr_st.height = Length.pt(row_hs[ri]) }
+                        node_style[tr.to_u64()] = sess.p.style_pool.intern(move tr_st)
+                        ri += 1u64
                     }
                     tr = dom.next_sibling(tr)
                 }
@@ -17687,7 +17694,27 @@ pub fn StreamingPaginatorSession.stream_table_end(
         sess.stream_loaded_rows(mut fonts, mut images)
         sess.tbody_brk_after = brk_after
     }
-    sess.place_footers(groups.view_of(), mut images, mut fonts)
+    sess.place_footers(footers.view_of(), mut images, mut fonts)
+}
+
+priv fn has_own_height(st: ComputedStyle) -> bool {
+    (st.height.kind == LengthKind.Pt && st.height.value > 0.0) || (st.min_height.kind == LengthKind.Pt && st.min_height.value > 0.0)
+}
+
+// The heights of the rows with the height of their row group shared out over them
+priv fn StreamingPaginatorSession.measure_rows(
+    mut sess: StreamingPaginatorSession, group: [LateRowGroup], mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
+) -> Vec<f64> {
+    let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
+    let hs: Vec<f64> = []
+    for b in sess.layout_groups(group, mut images, mut fonts) {
+        for row in b.children { hs.push(row.rect.h) }
+    }
+    if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
+        lazy_drop_late(mut lazy, late_mark)
+        sess.p.lazy_ctx = .Some(move lazy)
+    }
+    hs
 }
 
 // Gives the rows that are loaded the border of the row group after them.
@@ -17704,13 +17731,13 @@ priv fn StreamingPaginatorSession.note_next_group(mut sess: StreamingPaginatorSe
     }
 }
 
-priv fn StreamingPaginatorSession.layout_late_footers(
+priv fn StreamingPaginatorSession.layout_groups(
     mut sess: StreamingPaginatorSession, groups: [LateRowGroup], mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
 ) -> Vec<LayoutBox> {
     let boxes: Vec<LayoutBox> = []
     sess.sync_footnote_counter()
     if std.mem.take(mut sess.p.lazy_ctx) is .Some(lazy) {
-        boxes = lazy_table_layout_late_footers(
+        boxes = lazy_table_layout_groups(
             mut lazy, sess.sec_idx, groups,
             mut sess.p.style_pool, mut sess.p.edge_pool, mut sess.p.run_pool, mut sess.p.extras, mut images, mut fonts,
         )
@@ -17725,7 +17752,7 @@ priv fn StreamingPaginatorSession.place_footers(
     mut sess: StreamingPaginatorSession, groups: [LateRowGroup], mut images: Vec<DecodedImage>, mut fonts: FontRegistry,
 ) -> () {
     let late_mark = if sess.p.lazy_ctx is .Some(lazy) { lazy_late_mark(lazy) } else { LateMark {} }
-    let boxes = sess.layout_late_footers(groups, mut images, mut fonts)
+    let boxes = sess.layout_groups(groups, mut images, mut fonts)
     let h = sess.tfoot_h
     for b in boxes { h += b.rect.h }
     let has_any = !boxes.is_empty() || !sess.footers.is_empty()
@@ -17737,7 +17764,7 @@ priv fn StreamingPaginatorSession.place_footers(
                 lazy_drop_late(mut lazy, late_mark)
                 sess.p.lazy_ctx = .Some(move lazy)
             }
-            boxes = sess.layout_late_footers(groups, mut images, mut fonts)
+            boxes = sess.layout_groups(groups, mut images, mut fonts)
         }
     }
     sess_measure_table_end(mut sess, boxes.view_of(), fonts)

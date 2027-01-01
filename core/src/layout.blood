@@ -6994,8 +6994,10 @@ priv fn increment_footnote_counter(mut state: LayoutState) -> u32 {
         if state.counters[idx].name == "footnote" {
             state.counters[idx].value = saturating_add_i32(state.counters[idx].value, 1)
             let v = state.counters[idx].value
-            state.footnote_counter = if v > 0 { v.to_u32() } else { 1u32 }
-            return state.footnote_counter
+            let num = if v > 0 { v.to_u32() } else { 1u32 }
+            // Not a counter that an element started for what is in it
+            if state.counters[idx].scope_depth == 0u32 { state.footnote_counter = num }
+            return num
         }
     }
     state.footnote_counter = state.footnote_counter + 1u32
@@ -27711,8 +27713,8 @@ pub fn layout_lazy_table_rows_for_page(
             if need_ba || head_h > tied_room + FIT_SLACK { break }
             continue
         }
-        // Rows from `head_ri` on may have to be laid out again on the next page.
-        if !is_group && ri >= 2u64 && head_ri + 1u64 >= ri && !lazy.sections[sec_idx].has_rich_collapse {
+        // Rows from `head_ri` on may have to be laid out again on the next page, and so may those after a footnote, which takes room.
+        if !is_group && ri >= 2u64 && head_ri + 1u64 >= ri && state.footnotes.is_empty() && !lazy.sections[sec_idx].has_rich_collapse {
             lazy.sections[sec_idx].rows[ri - 2u64].cells = []
             lazy.sections[sec_idx].dropped_rows = ri - 1u64
         }
@@ -27898,7 +27900,7 @@ priv fn collect_streaming_tbody_rows(
         if r_u < dom.nodes.len() && dom.nodes[r_u].kind == NodeKind.Element {
             let sid = if r_u < node_style.len() { node_style[r_u].to_u64() } else { 0u64 }
             let disp = if sid < style_pool.styles.len() { style_pool.styles[sid].display } else { Display.Block }
-            if disp == Display.TableRow {
+            if disp == Display.TableRow || (disp != Display.None && dom.node_tag_is(rk, "tr")) {
                 vpush_u32(mut tr_ids, rk)
             }
         }
@@ -28404,6 +28406,11 @@ pub fn lazy_table_group_top(lazy: LazyTableContext, sec_idx: u64, style_pool: St
     )
 }
 
+// The cells of a row group don't reach into the next one.
+pub fn lazy_table_end_group(mut lazy: LazyTableContext, sec_idx: u64) -> () {
+    if sec_idx < lazy.sections.len() { lazy.sections[sec_idx].batch_occ_rem = [] }
+}
+
 pub fn lazy_table_set_next_top(mut lazy: LazyTableContext, sec_idx: u64, move top: Vec<BorderSide>) -> () {
     if sec_idx >= lazy.sections.len() || top.is_empty() { return }
     lazy.sections[sec_idx].has_next_sec = true
@@ -28411,8 +28418,8 @@ pub fn lazy_table_set_next_top(mut lazy: LazyTableContext, sec_idx: u64, move to
     lazy.sections[sec_idx].batch_collapsed_grid = .None
 }
 
-// Lays out footers after the streamed rows, with the columns of the page that the rows end on.
-pub fn lazy_table_layout_late_footers(
+// Lays out row groups after the streamed rows in one piece, with the columns of the page that the rows end on.
+pub fn lazy_table_layout_groups(
     mut lazy: LazyTableContext,
     sec_idx: u64,
     groups: [LateRowGroup],
@@ -28429,7 +28436,6 @@ pub fn lazy_table_layout_late_footers(
         mut lazy, mut style_pool, mut edge_pool, mut run_pool, mut extras, mut images, 0u32,
     )
     for g in groups {
-        if !g.is_footer { continue }
         let tr_ids: Vec<u32> = []
         let tr = state.dom.first_child(g.node_id)
         while tr != DOM_NONE {
@@ -28438,7 +28444,9 @@ pub fn lazy_table_layout_late_footers(
         }
         let num_cols = lazy.sections[sec_idx].col_w.len()
         let rows = collect_table_section_rows(state, tr_ids.view_of(), mut num_cols)
-        let sec = TableSectionInfo { kind: BoxKind.TableFooterGroup, node_id: .Some(g.node_id), style_id: g.style_id, rows: move rows }
+        let sec = TableSectionInfo {
+            kind: if g.is_footer { BoxKind.TableFooterGroup } else { BoxKind.TableBodyGroup }, node_id: .Some(g.node_id), style_id: g.style_id, rows: move rows
+        }
         let empty_b: Vec<BorderSide> = []
         let empty_cc_f: Vec<bool> = []
         let empty_ap_f: Vec<u32> = []

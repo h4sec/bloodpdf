@@ -3982,6 +3982,50 @@ test "the row groups after a streamed one go on as after a short one" {
         let (found, _) = engine_test_places(css, "<table>${engine_test_rows(130u64)}$end</table><p>PARA</p>", ["LOOSE", "BOLD", "TAIL", "PARA"])
         assert found == expected && found[0].len() == 25u64 && found[1].len() == 8u64 && found[2].len() == 2u64 && found[3].len() == 1u64
     }
+    let row = "<tr><td>ROW</td><td>x</td></tr>"
+    let two = "<tr><td>LOOSE</td><td>BOLD</td></tr>"
+    for (css, end) in [
+        // The height of a row group is shared out over its rows.
+        (".a{height:100pt}", "<tbody class='a'>$two$two</tbody>"),
+        (".a{min-height:300pt}", "<tbody class='a'>$two<tr style='display:none'><td>x</td></tr>$two</tbody>"),
+        (".a tr{display:flex}", "<tbody class='a'>$two$two</tbody>"),
+        // A cell doesn't reach into the next row group.
+        ("", "<tbody><tr><td rowspan='4'>x</td><td>y</td></tr></tbody><tbody>$two$two</tbody>"),
+    ] {
+        // The columns of a long table are as wide as its first rows need.
+        let css = "td{width:50pt}$css"
+        let words: [str] = ["LOOSE", "BOLD", "PARA"]
+        let (expected, _) = engine_test_places(css, "<table>${engine_test_rows(90u64, row)}$end</table><p>PARA</p>", words)
+        let (found, _) = engine_test_places(css, "<table>${engine_test_rows(130u64, row)}$end</table><p>PARA</p>", words)
+        assert found == expected && found[0].len() == 2u64 && found[1].len() == 2u64 && found[2].len() == 1u64
+    }
+}
+
+test "the footnote counter in and after a streamed table is the one of its page and element" {
+    let css = ".f{float:footnote}.n::before{content:counter(footnote,upper-alpha)}"
+    let count = "<tr><td class='n'></td></tr>"
+    for (more, end, n) in [
+        // The note is on the last line of a page, and the next page starts to count again.
+        ("@page{counter-reset:footnote}", "${engine_test_rows(7u64)}<tr><td>x<i class='f'>y</i></td></tr>$count$count$count</table>", 3u64),
+        // A counter that an element starts is only for what is in it.
+        (".r{counter-reset:footnote 7}", "</table><section><p class='r'>x<i class='f'>y</i></p></section><p class='n'></p>", 1u64),
+    ] {
+        let (found, _) = engine_test_places("$css$more", "<table>${engine_test_rows(130u64)}$end", ["0", "A", "H"])
+        assert found[0].len() == n && found[1].is_empty() && found[2].is_empty()
+    }
+}
+
+test "a streamed row with a footnote fits the page that it is on" {
+    let css = "@page:left{size:150pt 240pt}table{width:100%}td{text-align:right}.f{float:footnote}"
+    for n in [130u64, 138u64, 150u64] {
+        for split in ["", "</tbody><tbody>"] {
+            let end = "<tr><td>x<i class='f'>y</i></td></tr>${engine_test_rows(30u64, "<tr><td>TAIL</td></tr>")}"
+            let (found, _) = engine_test_places(css, "<table><tbody>${engine_test_rows(n)}$split$end</tbody></table>", ["TAIL"])
+            assert found[0].len() == 30u64
+            // All rows of a page have the same width.
+            for k in 1..found[0].len() { assert found[0][k].1 > found[0][k - 1u64].1 || found[0][k].0 == found[0][k - 1u64].0 }
+        }
+    }
 }
 
 test "the last row groups of a streamed table fit the page that they are on" {
