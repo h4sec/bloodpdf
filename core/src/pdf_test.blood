@@ -2717,3 +2717,22 @@ test "test_ghsa2_outlines_linked_prev_next_linear_time" {
     assert engine_test_count_ascii(pdf_many.view_of(), " /Prev ") == 4999u32
     assert engine_test_count_ascii(pdf_many.view_of(), " /Next ") == 4999u32
 }
+
+test "compute_blur_grid honors pixel cap for huge sigma and box bounds" {
+    let id = Matrix2D.identity()
+    // Normal box (<= 1024pt) preserves full resolution unchanged.
+    let (_, _, _, _, norm_w, norm_h, _, _) = compute_blur_grid(id, 0.0, 0.0, 100.0, 100.0, 4.0)
+    assert norm_w > 400u64 && norm_w <= 1200u64 && norm_h > 400u64 && norm_h <= 1200u64
+
+    // Huge blur sigma (e.g. feGaussianBlur stdDeviation="10000" or drop-shadow 2000px) must stay <= 512px.
+    let (_, _, _, _, big_w, big_h, _, _) = compute_blur_grid(id, 0.0, 0.0, 500.0, 500.0, 10000.0)
+    assert big_w > 0u64 && big_w <= 512u64 && big_h > 0u64 && big_h <= 512u64
+
+    let (_, _, _, _, wide_w, wide_h, _, _) = compute_blur_grid(id, 0.0, 0.0, 5000.0, 5000.0, 10.0)
+    assert wide_w > 0u64 && wide_w <= 512u64 && wide_h > 0u64 && wide_h <= 512u64
+
+    // Non-finite or huge sigma returns an empty grid instead of NaN dimensions.
+    let huge = 1.0e300
+    let (_, _, _, _, inf_w, inf_h, _, _) = compute_blur_grid(id, 0.0, 0.0, 100.0, 100.0, huge * huge)
+    assert inf_w == 0u64 && inf_h == 0u64
+}
