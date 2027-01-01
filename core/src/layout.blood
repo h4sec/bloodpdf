@@ -27954,7 +27954,8 @@ priv fn collect_streaming_tbody_rows(
                     while col < occ_rem.len() && occ_rem[col] > 0u16 {
                         col += 1u64
                     }
-                    let cspan = parse_attr_col_span(dom, ck, "colspan")
+                    col = std.num.min(col, MAX_TABLE_COLS - 1u64)
+                    let cspan = std.num.min(parse_attr_col_span(dom, ck, "colspan"), MAX_TABLE_COLS - col)
                     let rspan: u64 = 1u64
                     if dom.node_get_attr(ck, "rowspan") is .Some(raw_rs) {
                         if parse_u64_ascii(raw_rs.trim()) is .Some(v) {

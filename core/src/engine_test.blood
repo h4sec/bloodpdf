@@ -4109,6 +4109,8 @@ test "what follows a streamed table is placed as after a short one if the pages 
         ("@page:first{margin:40pt}table{break-after:page}", 110u64, "", "<p>PARA</p>"),
         ("@page:first{margin:40pt}main{break-after:page}", 110u64, "<main>", "</main><p>PARA</p>"),
         ("@page slim{size:180pt 240pt}p{page:slim}", 110u64, "", "<div><p>PARA</p></div>"),
+        ("@page:left{margin-right:60pt}p{width:50pt;margin:0 auto}", 110u64, "", "<p>PARA</p><p style='break-before:page'>TAIL</p>"),
+        ("@page slim{size:180pt 240pt}div{page:slim;width:100pt;margin:0 auto}p{width:50pt;margin-left:auto}", 110u64, "", "<div><p>PARA</p></div>"),
     ] {
         let (expected, n) = engine_test_places(css, "$start<table>${engine_test_rows(rows)}</table>$end", words)
         let (found, m) = engine_test_places(css, "$start<table>${engine_test_rows(rows + 40u64)}</table>$end", words)

@@ -4266,7 +4266,7 @@ priv fn content_w_in(st: ComputedStyle, e: BoxEdges, room_w: f64) -> f64 {
 // Fits a box laid out in a width of `old_w` to one of `new_w` on a page with `page_w` for content, without laying out
 // its lines again, and returns if it did. What is in it may go on on a narrower page if it isn't `whole`.
 priv fn adjust_auto_width_box(
-    mut b: LayoutBox, old_w: f64, new_w: f64, page_w: f64, whole: bool, style_pool: StylePool, edge_pool: EdgePool, mut extras: Vec<LayoutExtra>, depth: u32,
+    mut b: LayoutBox, old_w: f64, new_w: f64, page_w: f64, whole: bool, style_pool: StylePool, edge_pool: EdgePool, mut runs: TextRunPool, mut extras: Vec<LayoutExtra>, depth: u32,
 ) -> bool {
     if depth >= 32u32 { return false }
     let st = style_pool.styles[b.style_id.to_u64()]
@@ -4277,7 +4277,15 @@ priv fn adjust_auto_width_box(
         return false
     }
     let e = edge_pool.edges[b.edges_id.to_u64()]
+    if st.margin_left.is_auto() { e.margin.left = 0.0 }
+    if st.margin_right.is_auto() { e.margin.right = 0.0 }
     let dw = content_w_in(st, e, new_w) - content_w_in(st, e, old_w)
+    if st.margin_left.is_auto() {
+        // Automatic margins share the free width.
+        let outer_w = e.margin.left + b.rect.w + e.margin.right
+        let free_dw = f64_max(0.0, new_w - outer_w - dw) - f64_max(0.0, old_w - outer_w)
+        shift_box_tree_pools(mut b, if st.margin_right.is_auto() { free_dw * 0.5 } else { free_dw }, 0.0, mut runs, mut extras)
+    }
     let content_w = b.rect.w - e.border.left - e.border.right - e.padding.left - e.padding.right
     b.rect.w = f64_max(0.0, b.rect.w + dw)
     let eidx = box_extra_ensure(mut b, mut extras)
@@ -4289,7 +4297,7 @@ priv fn adjust_auto_width_box(
     // Columns keep their places.
     if st.column_count > 1u32 || !st.column_width.is_auto() { return true }
     for ci in 0..b.children.len() {
-        let _ = adjust_auto_width_box(mut b.children[ci], content_w, content_w + dw, page_w, whole, style_pool, edge_pool, mut extras, depth + 1u32)
+        let _ = adjust_auto_width_box(mut b.children[ci], content_w, content_w + dw, page_w, whole, style_pool, edge_pool, mut runs, mut extras, depth + 1u32)
     }
     true
 }
@@ -4369,7 +4377,7 @@ priv fn maybe_relayout_slot_for_cur_page(
         let (old_w, new_w) = (p.room_w(b_laid_w) - anc_inset, p.room_w(cur_pg_w) - anc_inset)
         let m = box_margin(b, p.edge_pool)
         let whole = m.top + b.rect.h + m.bottom <= p.remaining_h() && !children_have_forced_break(b, p.style_pool, p.cur_page_name)
-        let fitted = adjust_auto_width_box(mut b, old_w, new_w, cur_pg_w, whole, p.style_pool, p.edge_pool, mut p.extras, 0u32)
+        let fitted = adjust_auto_width_box(mut b, old_w, new_w, cur_pg_w, whole, p.style_pool, p.edge_pool, mut p.run_pool, mut p.extras, 0u32)
         if fitted && !p.measured.all.is_empty() {
             forget_measured(mut p, b, 0u32)
             p.measure_box(b, fonts)
