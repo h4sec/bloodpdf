@@ -4128,12 +4128,23 @@ test "counters in a streamed table end with the row that resets them and go on t
         ("body{counter-reset:n}", "$row", "<tfoot><tr><td class=c>A</td></tr></tfoot></table>$end", [1u32, 1u32, 1u32, 1u32]),
         ("body{counter-reset:n}@page:left{margin-right:60pt}.g tr{break-after:page}", span, "</table>$end", [1u32, 1u32, 1u32, 1u32]),
         ("table{counter-reset:n}", "$row", "<tfoot><tr><td class=c>A</td></tr></tfoot></table>$end", [1u32, 1u32, 1u32, 1u32]),
+        ("table{counter-reset:n}", "$row", "</table><table>$row</table>", [2u32, 2u32, 0u32, 0u32]),
         ("body{counter-reset:n}.r{counter-reset:n}", "<tr><td class=c>A</td><td class=r>$end</td></tr>", "</table>$end$end", [2u32, 1u32, 1u32, 0u32]),
         // `counters()` gives `N1-`, and `N1-1-` if the reset made a second counter inside the first
         (".r{counter-reset:n}.c::before{content:'N' counters(n,'-') '-'}", "<tr><td class=c>A</td></tr><tr><td class=r>$end$end</td></tr>", "</table>", [2u32, 1u32, 0u32, 0u32]),
     ] {
         let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}.c{counter-increment:n}.c::before{content:'N' counter(n) '-'}$css</style></head><body><table><tbody>$rows</tbody><tbody class=g>$group</tbody>$tail</body></html>", opts)
         for i in 0u64..4u64 { assert engine_test_count_ascii(res.pdf_bytes.view_of(), "N${i + 1u64}-") == counts[i] }
+    }
+}
+
+test "what a row group before a streamed one resets doesn't hide counters in the rows after it" {
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let cell = "<tr><td class=r><p>A</p><p>A</p></td></tr>"
+    for (css, count) in [("", 2u32), ("body{counter-reset:n}", 2u32)] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>.r{counter-reset:n}p{counter-increment:n}p::before{content:'N' counter(n) '-'}$css</style></head><body><table><tbody>$cell</tbody><tbody>${engine_test_rows(130u64)}</tbody></table><p>A</p></body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), "N1-") == count
     }
 }
 
@@ -4145,6 +4156,11 @@ test "the border of a collapsed table isn't repeated between its streamed row gr
     let (found, _) = engine_test_places(css, "<table><col style='background:#eee'>$rows", words)
     let (expected, _) = engine_test_places(css, "<table>$rows", words)
     for i in 0..words.len() { assert std.f64.abs(found[i][0].1 - expected[i][0].1) < 0.1 }
+    // Rows are loaded 128 at a time, so none are left after them in the second table.
+    for n in 127u64..130u64 {
+        let (places, _) = engine_test_places("table{border-collapse:collapse;border-top:6pt solid #000}", "<table>${engine_test_rows(n)}<tbody><tr><td>LOOSE</td></tr></tbody></table>", ["ROW", "LOOSE"])
+        assert std.f64.abs(std.f64.abs(places[0][n - 1u64].1 - places[1][0].1) - 10.0) < 0.1
+    }
 }
 
 test "what follows a streamed table is placed as after a short one if the pages differ" {
