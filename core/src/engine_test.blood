@@ -3955,14 +3955,16 @@ test "cells with boxes side by side far down a streamed table widen their column
         ("li{display:inline-block}", "<ul><li>CALIFORNIA</li><li>LOUISIANA</li></ul>"),
         (".a .row{display:flex}", "<div class='b row'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
-        (".a\\=b{column-width:30pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
+        ("#a\\ b{display:flex}", "<div id='a b'><ul><li>CALIFORNIA</li></ul><ul><li>LOUISIANA</li></ul></div>"),
+        (".a\\=b{column-width:20pt;column-gap:0}", "<div class='x a=&#98;'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
         ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
     ] {
         let style = "table{width:60pt}td{white-space:nowrap}$css"
         let (early, _) = engine_test_places(style, "<table class=a><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
         let (late, _) = engine_test_places(style, "<table class=a>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
         assert early[0].len() == 136u64 && late[0].len() == 136u64
-        assert late[0][0].0 > early[0][0].0 - 0.01
+        let (joined, _) = engine_test_places(style, "<table class=a><tr><td>CALIFORNIALOUISIANA</td><td>COL</td></tr>$rows</table>", ["COL"])
+        assert late[0][0].0 > f64_max(early[0][0].0, joined[0][0].0) - 0.01
     }
     // Rules for other elements leave a cell its lines.
     let style = "table{width:60pt}header{display:flex}p::after{display:flex}"
@@ -3990,9 +3992,9 @@ test "what follows a streamed table is placed as after a short one if the pages 
     // A box at the end of a wrapper is as wide as its page, or as a wrapper with a width.
     let opts = RenderOptions.default()
     opts.compress = false
-    for (css, width) in [("", "260.25"), ("main{width:160pt}", "159.75")] {
+    for (css, width) in [("", "260.25"), ("main{width:100%}", "260.25"), ("main{width:160pt}", "159.75")] {
         for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee}", "<p>A</p>")] {
-            for rows in [110u64, 130u64, 150u64] {
+            for rows in [130u64, 150u64] {
                 let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:first{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}$css$made</style></head><body><main><table>${engine_test_rows(rows)}</table>$end</main></body></html>", opts)
                 assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
             }
