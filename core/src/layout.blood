@@ -1394,9 +1394,10 @@ priv fn auto_content_height(s: ComputedStyle, auto_ch: f64, avail_h: f64, pad: E
 }
 
 // The content height of a flex or grid item that is stretched to `ch`. On paper Chrome uses `calc-size()` differently
-// where the line or row can grow (`line_is_set` is false). There the item just fills it.
+// where the line or row can grow (`line_is_set` is false), and for the items inside another container. Those just fill it.
 priv fn stretched_content_height(s: ComputedStyle, ch: f64, avail_h: f64, pad: EdgeValues, border: EdgeValues, line_is_set: bool) -> f64 {
-    if line_is_set { auto_content_height(s, ch, avail_h, pad, border) } else { clamp_content_height(s, ch, avail_h, pad, border) }
+    let is_container = is_grid_style(s) || s.display == Display.Flex || s.display == Display.InlineFlex
+    if line_is_set && !is_container { auto_content_height(s, ch, avail_h, pad, border) } else { clamp_content_height(s, ch, avail_h, pad, border) }
 }
 
 priv fn resolve_block_final_ch(
@@ -17827,7 +17828,7 @@ priv fn use_height(mut state: LayoutState, node_id: u32, avail_h: f64, height: L
     let sid = state.styled.node_style_id(node_id)
     let s = state.styled.pool.styles[sid.to_u64()]
     // A percentage of no height is automatic too, and so is any height where the column sizes its `flex: 1` items by content.
-    let is_auto = s.height.resolve_opt(avail_h).is_none() || avail_h < 0.0 && length_has_pct(s.flex_basis)
+    let is_auto = s.height.resolve_opt(avail_h).is_none() || fits_content(s, avail_h)
     state.auto_height_node = if is_auto { node_id } else { DOM_NONE }
     state.styled.node_style[node_id.to_u64()] = style_with_height(mut state, sid, height)
 }
@@ -18153,7 +18154,7 @@ priv fn layout_flex_box_impl(
     let is_abs_cb = is_abs_cb_style(s)
     // Only a single line of a row with a height of its own can't grow on paper. Absolute layout gives the height between
     // two insets as if it was set.
-    let line_is_set = is_row && s_flex_wrap == FlexWrap.Nowrap && s.height.resolve_opt(avail_h).is_some() && state.auto_height_node != node_id
+    let line_is_set = s_flex_wrap == FlexWrap.Nowrap && s.height.resolve_opt(avail_h).is_some() && state.auto_height_node != node_id
         && !(forced_outer_h.is_some() && (s.position == Position.Absolute || s.position == Position.Fixed))
 
     let items: Vec<FlexItemInfo> = []
@@ -22356,9 +22357,12 @@ priv fn layout_grid_box_impl(
             let ibdr = resolve_border(ps)
             let ivc = ipad.top + ipad.bottom + ibdr.top + ibdr.bottom
             let raw_ch = f64_max(0.0, (if is_subgrid_r { area_h } else { span_h }) - bm.top - bm.bottom - ivc)
-            // The rows of a subgrid have set sizes here, also when those of the grid around it can grow.
-            let uses_calc = ps.calc_height.is_some() && !is_rep && b.kind != BoxKind.Table && p.row_span == 1u64
-                && state.subgrid_depth == 0u32 && p.row < num_rows && row_has_def_max[p.row] && grid_breadth_is_definite(row_min_kinds[p.row], has_def_ch)
+            // A row can't grow when it is as high as its limits allow, and these don't depend on a height that the grid only
+            // got from around it. The rows of a subgrid have set sizes here, also when those around it can grow.
+            let has_own_h = has_def_ch && !grid_h_auto
+            let uses_calc = ps.calc_height.is_some() && !is_rep && b.kind == BoxKind.Block && p.row_span == 1u64
+                && state.subgrid_depth == 0u32 && p.row < num_rows && !row_is_fit[p.row] && row_h[p.row] >= row_gl[p.row] - 0.01
+                && grid_breadth_is_definite(row_min_kinds[p.row], has_own_h) && grid_breadth_is_definite(row_max_kinds[p.row], has_own_h)
             let clamped_h = stretched_content_height(ps, raw_ch, span_h, ipad, ibdr, uses_calc) + ivc
             // The area sets the height, also when the content needs more. A table is never lower than its
             // rows, an image and `calc-size()` have a height, and what could be scrolled is printed in full. So is

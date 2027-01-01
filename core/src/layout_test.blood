@@ -6641,6 +6641,8 @@ test "calc-size counts from a row or line that can't grow, and its child from th
         ("display:grid;grid-template-rows:20px", "size * 0.5", "40", 10.0),
         ("display:grid;grid-template-rows:minmax(0,80px)", "size * 0.5", "20", 40.0),
         ("display:grid;grid-template-rows:minmax(auto,80px)", "size * 0.5", "20", 80.0),
+        ("display:grid;grid-template-rows:minmax(0,80px);height:40px", "size * 0.5", "20", 40.0),
+        ("display:grid;grid-template-rows:50%;height:80px", "size * 0.5", "20", 20.0),
         ("display:flex;height:80px", "size * 0.5", "20", 40.0),
         ("display:flex;height:80px", "size + 10px", "120", 90.0),
         ("display:flex;height:80px", "30px", "20", 30.0),
@@ -6659,6 +6661,25 @@ test "calc-size counts from a row or line that can't grow, and its child from th
     let rows: [(str, f64)] = [("height:80px", 40.0), ("height:100%", 35.0), ("height:80px;flex:1", 60.0)]
     for (row, want) in rows {
         assert lt_approx(lt_must_id(lt_run_layout(col.replace("ROW", row), 300.0, 800.0), "a").rect.h, want * 0.75, 0.01)
+    }
+}
+
+test "calc-size doesn't make a stretched flex or grid container cut off its own items" {
+    let html = "<!DOCTYPE html><div style='ROW'><div id='a' style='display:INNER;height:calc-size(auto, size * 0.5)'><div id='b' style='overflow:hidden;font:14px/20px serif'>Alpha<br>Beta<br>Gamma<br>Delta</div></div></div>"
+    for row in ["display:flex;height:80px", "display:grid;grid-template-rows:80px"] {
+        for inner in ["flex", "grid"] {
+            let lo = lt_run_layout(html.replace("ROW", row).replace("INNER", inner), 300.0, 800.0)
+            assert lt_approx(lt_must_id(lo, "a").rect.h, 60.0, 0.01)
+            assert lt_approx(lt_must_id(lo, "b").rect.h, 60.0, 0.01)
+            assert lt_join_text(lt_must_id(lo, "b"), lo).contains("Delta")
+        }
+    }
+}
+
+test "an inherited margin with min() counts from the font size of the parent" {
+    for size in ["10px", "42px"] {
+        let lo = lt_run_layout("<!DOCTYPE html><div style='width:200px;font-size:20px;margin-left:min(100%, 3em)'><div id='a' style='font-size:$size;margin:inherit'>Row</div></div>", 300.0, 800.0)
+        assert lt_approx(lt_must_id(lo, "a").rect.x, 90.0, 0.01) && lt_approx(lt_must_id(lo, "a").rect.w, 105.0, 0.01)
     }
 }
 

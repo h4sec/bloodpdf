@@ -9417,31 +9417,6 @@ priv fn css_copy_single_prop_from(mut dst: ComputedStyle, src: ComputedStyle, pr
     true
 }
 
-// Replaces the deferred expressions of the longhands that a declaration of `prop` sets with those in `src`.
-priv fn css_copy_pos_exprs(mut exprs: Vec<PositionExpr>, src: [PositionExpr], prop: str) {
-    if exprs.is_empty() && src.is_empty() { return }
-    let set = match css_decl_prop_id(prop) {
-        19 => ";margin-top;margin-right;margin-bottom;margin-left;"
-        24 => ";padding-top;padding-right;padding-bottom;padding-left;"
-        85 => ";flex-basis;"
-        146 => ";margin-left;margin-right;"
-        147 => ";margin-top;margin-bottom;"
-        148 => ";padding-left;padding-right;"
-        149 => ";padding-top;padding-bottom;"
-        150 => ";top;right;bottom;left;"
-        151 => ";left;right;"
-        152 => ";top;bottom;"
-        _ => ";${prop};"
-    }
-    let prev = std.mem.take(mut exprs)
-    for expr in move prev {
-        if packed_str_idx(set, expr.property) < 0 { exprs.push(move expr) }
-    }
-    for expr in src {
-        if packed_str_idx(set, expr.property) >= 0 { exprs.push(expr.clone()) }
-    }
-}
-
 priv fn css_copy_single_prop(mut dst: ComputedStyle, parent: ComputedStyle, use_parent: bool, prop: str) -> bool {
     let pid = css_copy_prop_id(prop)
     if pid < 0 { return false }
@@ -10362,18 +10337,23 @@ priv fn css_track_deferred_pos_exprs(
     is_rtl: bool,
     ctx: CssEvalCtx,
 ) {
-    if v_lower == "inherit" || v_lower == "initial" || v_lower == "unset" {
-        css_copy_pos_exprs(mut exprs, if v_lower == "inherit" { parent_exprs } else { parent_exprs[0..0] }, prop)
-        return
-    }
     if css_decl_mask_has(CSS_DEFERRED_LEN_MASK, pid) {
-        css_set_pos_expr(mut exprs, prop, val, ctx)
+        css_clear_pos_expr(mut exprs, prop)
+        if v_lower == "inherit" {
+            for expr in parent_exprs {
+                if expr.property == prop { exprs.push(expr.clone()) }
+            }
+        } else if v_lower != "initial" && v_lower != "unset" {
+            css_set_pos_expr(mut exprs, prop, val, ctx)
+        }
         return
     }
     match pid {
         150 => css_track_4side_pos_exprs(mut exprs, "", val, ctx)
         24 => css_track_4side_pos_exprs(mut exprs, "padding-", val, ctx)
         19 => css_track_4side_pos_exprs(mut exprs, "margin-", val, ctx)
+        // The basis is noted when the values of the shorthand are read.
+        85 => css_clear_pos_expr(mut exprs, "flex-basis")
         146 | 147 | 148 | 149 | 151 | 152 => {
             let (p0, p1): (str, str) = match pid {
                 146 => if is_rtl { ("margin-right", "margin-left") } else { ("margin-left", "margin-right") }
@@ -10490,7 +10470,6 @@ priv fn css_apply_list_style(mut style: ComputedStyle, val: str) -> bool {
 }
 
 priv fn css_apply_flex_shorthand(mut style: ComputedStyle, val: str, v_lower: str, ctx: CssEvalCtx) -> bool {
-    css_clear_pos_expr(mut style.position_exprs, "flex-basis")
     match packed_str_idx(";none;auto;initial;", v_lower) {
         0 => { style.flex_grow = 0.0; style.flex_shrink = 0.0; style.flex_basis = Length.auto(); return true }
         1 => { style.flex_grow = 1.0; style.flex_shrink = 1.0; style.flex_basis = Length.auto(); return true }
@@ -12467,7 +12446,8 @@ priv fn css_apply_resolved_decl(
             style.unicode_bidi = saved_bidi
         } else {
             let _ = css_copy_single_prop_from(mut style, ua_s, rprop)
-            css_copy_pos_exprs(mut style.position_exprs, ua_s.position_exprs.view_of(), rprop)
+            // No default style has an expression to go back to.
+            css_track_deferred_pos_exprs(mut style.position_exprs, [], css_decl_prop_id(rprop), rprop, "initial", "initial", is_rtl, ctx)
         }
         return
     }
