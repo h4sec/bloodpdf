@@ -585,15 +585,32 @@ test "a page break in a table cell loses no lines that go on below the row" {
     }
 }
 
-test "a page break at the end of a spanning cell comes after its first row if its content fits there" {
-    // The text is in the middle of both rows, which would be cut at the end of the first one.
-    let out = pt_run_paginate("""
-    <style>@page { size: 300pt 400pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } td { padding: 0 }</style>
-    <table><tr><td>First</td></tr><tr style="height:80pt"><td rowspan="2" style="overflow:hidden"><div style="break-after:page">Alpha<br>Beta</div></td><td>Side</td></tr>
-    <tr style="height:80pt"><td>Next</td></tr></table>
-    """, RenderOptions.default())
-    assert out.pages.len() == 2
-    assert pt_page_contains_text(out.pages[0], "Alpha") && pt_page_contains_text(out.pages[0], "Beta") && pt_page_contains_text(out.pages[1], "Next")
+test "a page break at the end of a cell beside or in a spanning cell cuts none of its content" {
+    let css = "@page { size: 300pt 400pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } td { padding: 0 } .b { break-after: page }"
+    let low = "<div style='margin-top:40pt'><div style='position:relative;top:-40pt'>Alpha</div></div>"
+    for (span, side, pages, bottom) in [
+        // The text is in the middle of both rows, which would be cut at the end of the first one.
+        ("<td rowspan='2' style='overflow:hidden'><div class='b'>Alpha<br>Beta</div></td>", "<div>Side</div>", 2u64, 100.0f64),
+        ("<td rowspan='2' style='overflow:hidden'>Alpha<br>Beta</td>", "<div class='b'>Side</div>", 2u64, 100.0f64),
+        // Without the break, as the text is too long or the label would move above the cell.
+        ("<td rowspan='2' style='overflow:hidden'>Alpha<br>1<br>2<br>3<br>4<br>5<br>Beta</td>", "<div class='b'>Side</div>", 1u64, 180.0f64),
+        ("<td rowspan='2' style='overflow:hidden;position:relative'><div>Beta</div><div style='position:absolute;top:0'>Alpha</div></td>",
+            "<div class='b'>Side</div>", 1u64, 180.0f64),
+        // Text that isn't clipped stays where it is.
+        ("<td rowspan='2' style='vertical-align:top'><div class='b'>${low}Beta</div></td>", "<div>Side</div>", 2u64, 180.0f64),
+        ("<td rowspan='2'><div class='b'>${low}Beta</div></td>", "<div>Side</div>", 2u64, 180.0f64),
+    ] {
+        let out = pt_run_paginate(
+            "<style>$css</style><table><tr><td>First</td></tr><tr style='height:80pt'>$span<td>$side</td></tr><tr style='height:80pt'><td>Next</td></tr></table>",
+            RenderOptions.default(),
+        )
+        assert out.pages.len() == pages
+        for w in ["Alpha", "Beta"] {
+            let .Some(run) = pt_page_find_text_run(out.pages[0], w) else { assert false; continue }
+            assert run.y > 20.0 && run.y < bottom
+        }
+        assert pt_page_contains_text(out.pages[pages - 1u64], "Next")
+    }
 }
 
 test "a page break on a float at the end of a table cell isn't one of the row" {

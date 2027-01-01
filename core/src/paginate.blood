@@ -7888,27 +7888,40 @@ priv fn row_can_fragment_in(p: Paginator, row: LayoutBox, avail_h: f64) -> bool 
     false
 }
 
+// How far down the content of a cell is for its alignment
+priv fn cell_align_shift(p: Paginator, c: LayoutBox, fonts: FontRegistry) -> f64 {
+    let st = p.style_pool.styles[c.style_id.to_u64()]
+    if st.vertical_align == VerticalAlign.Top { return 0.0 }
+    let e = p.edge_pool.edges[c.edges_id.to_u64()]
+    let content_top = c.rect.y + e.border.top + e.padding.top
+    if !c.children.is_empty() {
+        let margin = p.edge_pool.edges[c.children[0].edges_id.to_u64()].margin.top
+        return f64_max(0.0, c.children[0].rect.y - margin - content_top)
+    }
+    if c.run_len == 0u16 { return 0.0 }
+    let r0 = p.run_pool.get(c.run_start.to_u64())
+    let rst = p.run_pool.get_run_style(r0.run_style_idx)
+    let (fid, fsz) = (rst.font_id.to_u32(), rst.font_size.to_f64())
+    let asc = fonts.ascent_pt(fid, fsz)
+    let (asc_lead, _) = blink_leading_space(fonts.is_truetype(fid), resolve_line_height_for_font(fonts, fid, st), asc, -fonts.descent_pt(fid, fsz))
+    f64_max(0.0, r0.y - (content_top + asc + asc_lead))
+}
+
+priv fn un_align_cell(mut p: Paginator, mut c: LayoutBox, fonts: FontRegistry) -> () {
+    let up = cell_align_shift(p, c, fonts)
+    if up <= 0.01 { return }
+    for ch in mut c.children { shift_box_tree_pools(mut ch, 0.0, 0.0 - up, mut p.run_pool, mut p.extras) }
+    let rs = c.run_start.to_u64()
+    for ri in 0..c.run_len.to_u64() { p.run_pool.shift_run(rs + ri, 0.0, 0.0 - up) }
+}
+
 priv fn un_align_and_tighten_cell(mut p: Paginator, mut c: LayoutBox, fonts: FontRegistry) -> () {
+    un_align_cell(mut p, mut c, fonts)
     let ce = p.edge_pool.edges[c.edges_id.to_u64()]
     let top_inset = ce.border.top + ce.padding.top
     let bot_inset = ce.border.bottom + ce.padding.bottom
-    let content_top = c.rect.y + top_inset
-    let va = p.style_pool.styles[c.style_id.to_u64()].vertical_align
     if !c.children.is_empty() {
-        if va != VerticalAlign.Top {
-            let c0_mt = p.edge_pool.edges[c.children[0].edges_id.to_u64()].margin.top
-            let v_shift = (c.children[0].rect.y - c0_mt) - content_top
-            if v_shift > 0.01 {
-                for ch in mut c.children {
-                    shift_box_tree_pools(mut ch, 0.0, -v_shift, mut p.run_pool, mut p.extras)
-                }
-                let rs = c.run_start.to_u64()
-                for ri in 0..c.run_len.to_u64() {
-                    p.run_pool.shift_run(rs + ri, 0.0, -v_shift)
-                }
-            }
-        }
-        let max_end = content_top
+        let max_end = c.rect.y + top_inset
         for k in 0..c.children.len() {
             let ch_mb = f64_max(0.0, p.edge_pool.edges[c.children[k].edges_id.to_u64()].margin.bottom)
             max_end = f64_max(max_end, c.children[k].rect.y + c.children[k].rect.h + ch_mb)
@@ -7917,23 +7930,8 @@ priv fn un_align_and_tighten_cell(mut p: Paginator, mut c: LayoutBox, fonts: Fon
     } else if c.run_len > 0u16 {
         let cs = p.style_pool.styles[c.style_id.to_u64()]
         let r0 = p.run_pool.get(c.run_start.to_u64())
-        let rst = p.run_pool.get_run_style(r0.run_style_idx)
-        let fid = rst.font_id.to_u32()
-        let fsz = rst.font_size.to_f64()
-        let lh = resolve_line_height_for_font(fonts, fid, cs)
-        if va != VerticalAlign.Top {
-            let asc = fonts.ascent_pt(fid, fsz)
-            let desc = -fonts.descent_pt(fid, fsz)
-            let (asc_lead, _) = blink_leading_space(fonts.is_truetype(fid), lh, asc, desc)
-            let v_shift = r0.y - (content_top + asc + asc_lead)
-            if v_shift > 0.01 {
-                let rs = c.run_start.to_u64()
-                for ri in 0..c.run_len.to_u64() {
-                    p.run_pool.shift_run(rs + ri, 0.0, -v_shift)
-                }
-            }
-        }
-        c.rect.h = f64_min(c.rect.h, top_inset + lh + bot_inset)
+        let fid = p.run_pool.get_run_style(r0.run_style_idx).font_id.to_u32()
+        c.rect.h = f64_min(c.rect.h, top_inset + resolve_line_height_for_font(fonts, fid, cs) + bot_inset)
     } else {
         c.rect.h = f64_min(c.rect.h, top_inset + bot_inset)
     }
@@ -8552,8 +8550,10 @@ priv fn take_row_breaks(
     row_count: u64,
     // The end of the rows that the cells up to here span: a break beside such a cell stays in its own cell.
     mut span_end: f64,
-    // The row, cell and break at the end of one of several cells, which isn't made if only a longer cell goes on to a next page
+    // The row, cell and break at the end of one of several cells, which isn't made if only a longer cell goes on to a next
+    // page, or if the page would end in the content of a cell that spans the next row
     mut cell_ends: Vec<(u64, u64, BreakValue)>,
+    fonts: FontRegistry,
 ) -> () {
     let is_last = ri + 1u64 == row_count
     let starts = ri > 0u64 && (!is_last || row.children.len() == 1u64) && span_end <= row.rect.y + 1.0
@@ -8564,21 +8564,12 @@ priv fn take_row_breaks(
         let cell = row.children[ci].rect
         if starts { before = merge_break_values(before, take_cell_break(mut row.children[ci], cell.y + cell.h, mut p.style_pool, true)) }
         if ends {
-            let bottom = row.rect.y + row.rect.h
             // A cell that goes on in the next rows ends here if its content fits in this row, at the top.
-            let up = 0.0
-            if cell.y + cell.h > bottom + 1.0 && !row.children[ci].children.is_empty() {
-                let e = p.edge_pool.edges[row.children[ci].edges_id.to_u64()]
-                up = f64_max(0.0, row.children[ci].children[0].rect.y - cell.y - e.border.top - e.padding.top)
-            }
+            let bottom = row.rect.y + row.rect.h
+            let up = if cell.y + cell.h > bottom + 1.0 { cell_align_shift(p, row.children[ci], fonts) } else { 0.0 }
             after = take_cell_break(mut row.children[ci], bottom + up, mut p.style_pool, false)
-            if up > 0.0 && is_forced_break(after) {
-                for child in mut row.children[ci].children {
-                    shift_box_tree_pools(mut child, 0.0, 0.0 - up, mut p.run_pool, mut p.extras)
-                }
-            }
         }
-        if row.children.len() > 1u64 && is_forced_break(after) {
+        if (row.children.len() > 1u64 || span_end > row.rect.y + row.rect.h + 1.0) && is_forced_break(after) {
             cell_ends.push((ri, ci, after))
             after = BreakValue.Auto
         }
@@ -8740,6 +8731,48 @@ priv struct ActiveRowspan {
     is_orig_frag: bool
 }
 
+// Whether the content of the cell goes on below `bottom`
+priv fn cell_goes_below(p: Paginator, c: LayoutBox, bottom: f64, fonts: FontRegistry) -> bool {
+    if c.children.is_empty() && c.run_len > 0u16 {
+        let r = p.run_pool.get(c.run_start.to_u64() + c.run_len.to_u64() - 1u64)
+        let rst = p.run_pool.get_run_style(r.run_style_idx)
+        return r.y - fonts.descent_pt(rst.font_id.to_u32(), rst.font_size.to_f64()) > bottom + 1.0
+    }
+    goes_below(c, bottom, p.style_pool, 0u32)
+}
+
+// Whether something in the box starts above `top`
+priv fn starts_above(b: LayoutBox, top: f64, depth: u32) -> bool {
+    if depth >= MAX_PAGINATE_DEPTH { return false }
+    for child in b.children {
+        if child.rect.y < top - 1.0 || starts_above(child, top, depth + 1u32) { return true }
+    }
+    false
+}
+
+// Whether the page can end before row `r_idx` for a break in a cell, without cutting the content of the cells that span it.
+// If so, content that would be cut only because of its alignment moves to the top of its cell.
+priv fn end_active_rowspans(mut p: Paginator, active_rowspans: [ActiveRowspan], r_idx: u64, spacing_v: f64, fonts: FontRegistry) -> bool {
+    let rows_bottom = p.page_origin_y() + p.cursor_y - spacing_v
+    for move_up in [false, true] {
+        for a in active_rowspans {
+            if a.end_row <= r_idx || a.needs_cont { continue }
+            let (pg, rb) = (a.cur_page.to_u64(), a.cur_row_box_idx)
+            let c = std.mem.replace(mut p.pages[pg].boxes[rb].children[a.cur_cell_idx], empty_box_sid(BoxKind.TableCell, 0u32))
+            // Content that isn't clipped can go on below the rows, as in Chrome.
+            let visible = p.style_pool.styles[c.style_id.to_u64()].overflow_y == Overflow.Visible
+            let bottom = if visible { rows_bottom + spacing_v + p.remaining_h() } else { rows_bottom }
+            let up = cell_align_shift(p, c, fonts)
+            let low = cell_goes_below(p, c, bottom, fonts)
+            let cut = low && (cell_goes_below(p, c, bottom + up, fonts) || starts_above(c, c.rect.y + up, 0u32))
+            if move_up && low { un_align_cell(mut p, mut c, fonts) }
+            p.pages[pg].boxes[rb].children[a.cur_cell_idx] = move c
+            if cut { return false }
+        }
+    }
+    true
+}
+
 priv fn clip_active_rowspans_for_break(
     mut p: Paginator,
     mut active_rowspans: Vec<ActiveRowspan>,
@@ -8849,7 +8882,7 @@ priv fn Paginator.place_table(
             let tbody_brk_after = cst.break_after
             let start_ri = body_rows.len()
             let rows = std.mem.take(mut child.children)
-            for ri in 0..rows.len() { take_row_breaks(mut p, mut rows[ri], start_ri + ri, row_count, mut span_end, mut cell_ends) }
+            for ri in 0..rows.len() { take_row_breaks(mut p, mut rows[ri], start_ri + ri, row_count, mut span_end, mut cell_ends, fonts) }
             if rows.is_empty() {
                 pending_brk_before = merge_break_values(tbody_brk_before, tbody_brk_after)
                 trailing_brk_after = merge_break_values(trailing_brk_after, tbody_brk_after)
@@ -8917,7 +8950,7 @@ priv fn Paginator.place_table(
                 pending_brk_before = BreakValue.Auto
             }
             trailing_brk_after = BreakValue.Auto
-            take_row_breaks(mut p, mut child, body_rows.len(), row_count, mut span_end, mut cell_ends)
+            take_row_breaks(mut p, mut child, body_rows.len(), row_count, mut span_end, mut cell_ends, fonts)
             box_push(mut body_rows, move child)
         } else {
             // TBL-16: <caption> caption-side inherits from table; check ONLY caption's own computed caption_side!
@@ -9265,7 +9298,9 @@ priv fn Paginator.place_table(
         }
 
         for ce in cell_ends {
-            if ce.0 == r_idx && (p.cur_page == row_page || (ce.1 < in_last_slice.len() && in_last_slice[ce.1])) {
+            if ce.0 == r_idx && (p.cur_page == row_page || (ce.1 < in_last_slice.len() && in_last_slice[ce.1]))
+                && end_active_rowspans(mut p, active_rowspans.view_of(), r_idx + 1u64, spacing_v, fonts)
+            {
                 row_brk_after = merge_break_values(row_brk_after, ce.2)
             }
         }
