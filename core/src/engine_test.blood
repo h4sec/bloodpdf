@@ -3918,18 +3918,27 @@ test "links lead to the inline elements that follow a streamed table" {
     let opts = RenderOptions.default()
     opts.compress = false
     let links = "<p><a href='#a'>ONE</a></p><p><a href='#b'>TWO</a></p>"
-    let res = render_html_to_pdf("<!DOCTYPE html><html><body>$links<table>${engine_test_rows(130u64)}</table><span id='a'>LOOSE</span><b id='b'>BOLD</b></body></html>", opts)
-    assert engine_test_count_ascii(res.pdf_bytes.view_of(), "/Subtype /Link") == 2u32
+    for end in ["<span id='a'>LOOSE</span><b id='b'>BOLD</b>", "<a id='a'></a><a id='b'></a><p>PARA</p>", "LOOSE<br id='a'><b id='b'>BOLD</b>"] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><body>$links<table>${engine_test_rows(130u64)}</table>$end</body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), "/Subtype /Link") == 2u32
+    }
+    // One with a box of its own is found on its own page.
+    let (page, _) = engine_test_places(
+        "p::before{content:target-counter('#a',page,upper-alpha)}",
+        "<p></p><table>${engine_test_rows(128u64)}</table>${engine_test_rows(30u64, "LOOSE<br>")}<span id='a' style='display:inline-block'>BOLD</span>", ["H", "I"],
+    )
+    assert page[0].len() == 1u64 && page[1].is_empty()
 }
 
 test "footnotes after a streamed table count on from its rows" {
     let note = "<tr><td>ROW<i class='f'>NOTE</i></td></tr>"
-    for rows in [90u64, 130u64] {
+    // A footer of a short table is on every page.
+    for (rows, last) in [(90u64, "tbody"), (130u64, "tbody"), (130u64, "tfoot")] {
         let (found, _) = engine_test_places(
             ".f{float:footnote}.f::footnote-call{content:counter(footnote,upper-alpha)}.f::footnote-marker{content:'-'}",
-            "<table>${engine_test_rows(rows)}$note$note</table><p>PARA<i class='f'>NOTE</i></p>", ["A", "B", "C", "D"],
+            "<table>${engine_test_rows(rows)}$note<$last>$note</$last></table><p>PARA<i class='f'>NOTE</i></p>", ["A", "B", "C", "D", "NOTE"],
         )
-        assert found[0].len() == 1u64 && found[1].len() == 1u64 && found[2].len() == 1u64 && found[3].is_empty()
+        assert found[0].len() == 1u64 && found[1].len() == 1u64 && found[2].len() == 1u64 && found[3].is_empty() && found[4].len() == 3u64
         assert found[0][0].1 > found[1][0].1 && found[1][0].1 > found[2][0].1
     }
     // Each page can start at one again, also in the table.
