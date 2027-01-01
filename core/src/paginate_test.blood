@@ -498,6 +498,7 @@ test "a leading break moves a fitting row without tightening its height" {
         "<table><tr><td>First</td></tr><tr $h><td><div><div $brk>Start</div></div></td></tr></table><div>Next</div>",
         "<div>First</div><table><tr $h><td><div><div $brk>Start</div></div></td></tr></table><div>Next</div>",
         "<div>First</div><table><tr $h><td $brk><div>Start</div></td></tr></table><div>Next</div>",
+        "<div>First</div><table><tr $h><td $brk>Start<div>Detail</div></td></tr></table><div>Next</div>",
     ] {
         let out = pt_run_paginate("""
         <style>@page { size: 240pt 200pt; margin: 0 }
@@ -574,7 +575,7 @@ test "a terminal break in a table cell does not repeat the header alone" {
     <tbody><tr><td><div style="break-after:page">Detail</div></td></tr></tbody></table>
     """
     let on_cell = html.replace(" style=\"break-after:page\"", "").replace("<tbody><tr><td>", "<tbody><tr><td style=\"break-after:page\">")
-    for html in [html, html.replace("<div", "<div><div").replace("</div>", "</div></div>"), on_cell] {
+    for html in [html, html.replace("<div", "<div><div").replace("</div>", "</div></div>"), on_cell, on_cell.replace("</div>", "</div>End")] {
         let out = pt_run_paginate(html, RenderOptions.default())
         assert out.pages.len() == 1
         assert pt_page_contains_text(out.pages[0], "Detail")

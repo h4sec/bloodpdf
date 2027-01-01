@@ -8474,7 +8474,8 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
         let pos = p.style_pool.styles[sid.to_u64()].position
         if pos == Position.Absolute || pos == Position.Fixed { continue }
         // With only text in the cell, a break of the cell itself has no effect.
-        if deep && row.children[0].children[idx].kind != BoxKind.TextLine { return take_edge_break(mut row.children[0], mut p.style_pool, leading, 0u32) }
+        if deep && row.children[0].children[idx].kind == BoxKind.TextLine { continue }
+        if deep { return take_edge_break(mut row.children[0], mut p.style_pool, leading, 0u32) }
         let brk = if leading { p.style_pool.styles[sid.to_u64()].break_before } else { p.style_pool.styles[sid.to_u64()].break_after }
         if is_forced_break(brk) {
             let style = p.style_pool.get(sid)
