@@ -349,7 +349,7 @@ pub struct DocumentMeta {
     pub creator: str
     pub producer: str
     // True once the document named its own creator or producer (`<meta name="creator">` /
-    // `<meta name="producer">`), so an empty value is kept instead of the engine default.
+    // `<meta name="producer">`), so an empty value leaves the entry out instead of falling back to the engine default.
     pub is_creator_set: bool = false
     pub is_producer_set: bool = false
 }

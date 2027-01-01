@@ -5132,7 +5132,8 @@ test "engine writes the creator and producer a document names, and its own when 
     let empty = render_html_to_pdf("""
         <html><head><meta name="creator" content=""><meta name="producer" content=""></head><body>x</body></html>
     """, opts)
-    assert engine_test_bytes_contains_ascii(empty.pdf_bytes.view_of(), "/Creator () /Producer ()")
+    assert !engine_test_bytes_contains_ascii(empty.pdf_bytes.view_of(), "/Creator")
+    assert !engine_test_bytes_contains_ascii(empty.pdf_bytes.view_of(), "/Producer")
 
     let unnamed = render_html_to_pdf("<html><head></head><body>x</body></html>", opts)
     assert engine_test_bytes_contains_ascii(unnamed.pdf_bytes.view_of(), "/Creator (${BLOODPDF_CREATOR})")

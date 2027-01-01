@@ -6223,10 +6223,10 @@ priv fn build_info_dict_bytes(meta: DocumentMeta, pdf_date: str) -> Vec<u8> {
     push_opt_info_field(mut info_b, " /Keywords ", meta.keywords)
     let creator = if meta.is_creator_set || !meta.creator.is_empty() { meta.creator } else { BLOODPDF_CREATOR }
     let producer = if meta.is_producer_set || !meta.producer.is_empty() { meta.producer } else { BLOODPDF_PRODUCER }
-    b_str(mut info_b, " /Creator ")
-    push_pdf_text_string(mut info_b, creator)
-    b_str(mut info_b, " /Producer ")
-    push_pdf_text_string(mut info_b, producer)
+    // Only a document that set one to empty reaches here with an empty value: the entry is left out,
+    // as an empty string there makes some readers fail.
+    push_opt_info_field(mut info_b, " /Creator ", creator)
+    push_opt_info_field(mut info_b, " /Producer ", producer)
     if !pdf_date.is_empty() {
         b_str(mut info_b, " /CreationDate ")
         push_pdf_literal_ascii(mut info_b, pdf_date)

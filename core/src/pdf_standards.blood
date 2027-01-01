@@ -794,13 +794,17 @@ pub fn build_xmp_metadata_packet_with_attachments(
         b_str(mut b, "</pdf:Keywords>\n")
     }
 
-    b_str(mut b, "   <pdf:Producer>")
-    push_xml_escaped(mut b, producer)
-    b_str(mut b, "</pdf:Producer>\n")
+    if !producer.is_empty() {
+        b_str(mut b, "   <pdf:Producer>")
+        push_xml_escaped(mut b, producer)
+        b_str(mut b, "</pdf:Producer>\n")
+    }
 
-    b_str(mut b, "   <xmp:CreatorTool>")
-    push_xml_escaped(mut b, creator)
-    b_str(mut b, "</xmp:CreatorTool>\n")
+    if !creator.is_empty() {
+        b_str(mut b, "   <xmp:CreatorTool>")
+        push_xml_escaped(mut b, creator)
+        b_str(mut b, "</xmp:CreatorTool>\n")
+    }
 
     b_str(mut b, "   <xmp:CreateDate>")
     push_xml_escaped(mut b, iso_date)
