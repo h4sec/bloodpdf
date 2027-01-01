@@ -7716,6 +7716,11 @@ priv fn place_table_page_break(
     mut fonts: FontRegistry,
     flush_imgs: [DecodedImage],
 ) -> () {
+    // After a break at the end of a cell, the page has only the header already.
+    if is_forced_break(brk_side) && p.page_is_empty {
+        rows_on_page = 0u64
+        return
+    }
     table_break_before_advance(
         mut p, table, footers, x_offset, spacing_v,
         repeat_tfoot && (rows_on_page > 0u64 || repeat_thead_h > 0.0),
@@ -8225,19 +8230,16 @@ priv fn place_fragmented_table_row(
     mut is_first_table_page: bool,
     mut rows_on_page: u64,
     mut table_started_on_empty_page: bool,
-    // Whether a cell from an earlier row goes on beside this one
-    beside_span: bool,
+    // Whether a break at the edge of its only cell was taken out of it: the row is still placed the way it was with the break
+    took_break: bool,
     // Whether each of several cells goes on to the page where the row ends
     mut in_last_slice: Vec<bool>,
     fixed_boxes: [LayoutBox],
     mut fonts: FontRegistry,
     images: [DecodedImage],
 ) -> () {
-    // A break of the row itself can come from its cell, which is placed the same way then.
-    let (brk_before, brk_after) = (p.style_pool.styles[row.style_id.to_u64()].break_before, p.style_pool.styles[row.style_id.to_u64()].break_after)
     if row.children.len() == 1u64 && p.depth < 8u32
-        && (children_have_forced_break(row, p.style_pool, p.cur_page_name)
-            || (!beside_span && is_forced_break(merge_break_values(brk_before, brk_after)))
+        && (took_break || children_have_forced_break(row, p.style_pool, p.cur_page_name)
             || contains_flow_table(row.children[0], p.style_pool, 0u32))
     {
         if drop_first_break {
@@ -8466,9 +8468,10 @@ priv fn resolve_raw_link_one(rl: RawLink, anchor_ids: Map<str, u32>, anchors: [A
 
 // Propagate breaks at the edges of a single-cell flow outside the table.
 // Otherwise the break can strand a repeated header on a page with no rows.
-// With `deep`, the break can be on the cell or at any depth in it, else only on its first or last box.
-priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool, deep: bool) -> BreakValue {
+// With `deep`, the break can be on the cell or at any depth in it, else only on its first or last box. `took_break` is set for the former.
+priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool, deep: bool, mut took_break: bool) -> BreakValue {
     if row.children.len() != 1u64 { return BreakValue.Auto }
+    let any_depth = deep && !p.style_pool.styles[row.children[0].style_id.to_u64()].contain_layout
     let n = row.children[0].children.len()
     for i in 0..n {
         let idx = if leading { i } else { n - i - 1u64 }
@@ -8476,11 +8479,15 @@ priv fn take_cell_edge_break(mut p: Paginator, mut row: LayoutBox, leading: bool
         let pos = p.style_pool.styles[sid.to_u64()].position
         if pos == Position.Absolute || pos == Position.Fixed { continue }
         // With only text in the cell, a break of the cell itself has no effect.
-        if deep && row.children[0].children[idx].kind == BoxKind.TextLine { continue }
+        if any_depth && row.children[0].children[idx].kind == BoxKind.TextLine { continue }
         let brk = if leading { p.style_pool.styles[sid.to_u64()].break_before } else { p.style_pool.styles[sid.to_u64()].break_after }
         // One on that box itself is always taken.
-        if deep && is_forced_break(brk) { return take_edge_break(mut row.children[0], mut p.style_pool, leading, true, 0u32) }
-        if deep { return take_cell_break(mut row.children[0], row.rect.y + row.rect.h, mut p.style_pool, leading) }
+        if any_depth && is_forced_break(brk) { return take_edge_break(mut row.children[0], mut p.style_pool, leading, true, 0u32) }
+        if any_depth {
+            let taken = take_cell_break(mut row.children[0], row.rect.y + row.rect.h, mut p.style_pool, leading)
+            took_break = took_break || is_forced_break(taken)
+            return taken
+        }
         if is_forced_break(brk) {
             let style = p.style_pool.get(sid)
             if leading { style.break_before = BreakValue.Auto } else { style.break_after = BreakValue.Auto }
@@ -8513,13 +8520,13 @@ priv fn take_cell_break(mut cell: LayoutBox, bottom: f64, mut styles: StylePool,
 }
 
 // The forced break at the start or end of `b`, its own or that of the first or last box in it. Removed with `take`.
-// Columns, flex and grid boxes and nested tables handle the breaks in them.
+// Columns, flex and grid boxes, nested tables and boxes with layout containment keep the breaks in them.
 priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, take: bool, depth: u32) -> BreakValue {
     let st = styles.styles[b.style_id.to_u64()]
     // A float has no breaks of its own, and the boxes above it don't end the cell.
     if st.float != FloatKind.None { return BreakValue.Auto }
     let own = if leading { st.break_before } else { st.break_after }
-    let multicol = st.column_count > 0u32 || !st.column_width.is_auto()
+    let keeps = st.column_count > 0u32 || !st.column_width.is_auto() || st.contain_layout
     let brk = BreakValue.Auto
     if is_forced_break(own) {
         brk = own
@@ -8529,7 +8536,7 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
             b.style_id = styles.intern(move cleared)
         }
     }
-    if depth >= MAX_PAGINATE_DEPTH || multicol || is_atomic_kind(b.kind) || is_table_box(b.kind)
+    if depth >= MAX_PAGINATE_DEPTH || keeps || is_atomic_kind(b.kind) || is_table_box(b.kind)
         || b.kind == BoxKind.Grid || b.kind == BoxKind.Flex
     {
         return brk
@@ -8546,7 +8553,8 @@ priv fn take_edge_break(mut b: LayoutBox, mut styles: StylePool, leading: bool, 
 }
 
 // Gives a row between the first and last ones the breaks at the edges of its cells, so that it moves as a whole.
-// The last row only gets the one at the start of a single cell. Breaks in or beside a cell that spans the next row stay in their cells.
+// The last row only gets the one at the start of a single cell. Breaks stay in their cells
+// beside a cell that spans rows, and in a row with a footnote, which needs room that only split rows make.
 priv fn take_row_breaks(
     mut p: Paginator,
     mut row: LayoutBox,
@@ -8554,24 +8562,34 @@ priv fn take_row_breaks(
     row_count: u64,
     // The end of the rows that the cells up to here span
     mut span_end: f64,
+    // For each row, whether its cells' breaks can be taken, and whether a break was taken out of its only cell
+    mut can_take: Vec<bool>,
+    mut took_break: Vec<bool>,
     // The row, cell and break at the end of one of several cells, which isn't made if only a longer cell goes on to a next page
     mut cell_ends: Vec<(u64, u64, BreakValue)>,
 ) -> () {
     let several = row.children.len() > 1u64
     let bottom = row.rect.y + row.rect.h
-    let starts = span_end <= row.rect.y + 1.0 && !(several && ri + 1u64 == row_count)
+    let notes: Vec<u32> = []
+    collect_subtree_footnote_ids(row, p.extras.view_of(), mut notes, 0u32)
+    let free = span_end <= row.rect.y + 1.0 && notes.is_empty()
     for cell in row.children { span_end = f64_max(span_end, cell.rect.y + cell.rect.h) }
-    if ri == 0u64 || span_end > bottom + 1.0 { return }
+    free = free && span_end <= bottom + 1.0
+    can_take.push(free)
+    took_break.push(false)
+    if ri == 0u64 || !free { return }
+    let is_last = ri + 1u64 == row_count
     let (before, after) = (BreakValue.Auto, BreakValue.Auto)
     for ci in 0..row.children.len() {
-        if starts { before = merge_break_values(before, take_cell_break(mut row.children[ci], bottom, mut p.style_pool, true)) }
-        if ri + 1u64 == row_count { continue }
+        if !several || !is_last { before = merge_break_values(before, take_cell_break(mut row.children[ci], bottom, mut p.style_pool, true)) }
+        if is_last { continue }
         after = take_cell_break(mut row.children[ci], bottom, mut p.style_pool, false)
         if several && is_forced_break(after) {
             cell_ends.push((ri, ci, after))
             after = BreakValue.Auto
         }
     }
+    took_break[ri] = !several && is_forced_break(merge_break_values(before, after))
     apply_row_break_override(mut p, mut row, before, after)
 }
 
@@ -8794,6 +8812,7 @@ priv fn Paginator.place_table(
     let pending_brk_before = BreakValue.Auto
     let trailing_brk_after = BreakValue.Auto
     let span_end: f64 = 0.0
+    let (can_take, took_break): (Vec<bool>, Vec<bool>) = ([], [])
     let cell_ends: Vec<(u64, u64, BreakValue)> = []
     let row_count = 0u64
     for child in children {
@@ -8838,7 +8857,7 @@ priv fn Paginator.place_table(
             let tbody_brk_after = cst.break_after
             let start_ri = body_rows.len()
             let rows = std.mem.take(mut child.children)
-            for ri in 0..rows.len() { take_row_breaks(mut p, mut rows[ri], start_ri + ri, row_count, mut span_end, mut cell_ends) }
+            for ri in 0..rows.len() { take_row_breaks(mut p, mut rows[ri], start_ri + ri, row_count, mut span_end, mut can_take, mut took_break, mut cell_ends) }
             if rows.is_empty() {
                 pending_brk_before = merge_break_values(tbody_brk_before, tbody_brk_after)
                 trailing_brk_after = merge_break_values(trailing_brk_after, tbody_brk_after)
@@ -8906,7 +8925,7 @@ priv fn Paginator.place_table(
                 pending_brk_before = BreakValue.Auto
             }
             trailing_brk_after = BreakValue.Auto
-            take_row_breaks(mut p, mut child, body_rows.len(), row_count, mut span_end, mut cell_ends)
+            take_row_breaks(mut p, mut child, body_rows.len(), row_count, mut span_end, mut can_take, mut took_break, mut cell_ends)
             box_push(mut body_rows, move child)
         } else {
             // TBL-16: <caption> caption-side inherits from table; check ONLY caption's own computed caption_side!
@@ -8940,14 +8959,14 @@ priv fn Paginator.place_table(
         p.reserved_bottom = p.reserved_bottom + table_bot_inset
     }
     let total_rows = body_rows.len()
+    let trailing_break = BreakValue.Auto
     if total_rows > 0u64 {
-        let leading_break = take_cell_edge_break(mut p, mut body_rows[0], true, headers.is_empty() && top_captions.is_empty())
+        let last = total_rows - 1u64
+        let leading_break = take_cell_edge_break(mut p, mut body_rows[0], true, can_take[0] && headers.is_empty() && top_captions.is_empty(), mut took_break[0])
         p.ensure_page_for_side(leading_break)
-        if top_captions.is_empty() { apply_row_break_override(mut p, mut body_rows[0], leading_break, BreakValue.Auto) }
         // With nothing below the row, no page may have only the repeated header.
-        let deep = !headers.is_empty() && footers.is_empty() && bottom_captions.is_empty()
-        let trailing_break = take_cell_edge_break(mut p, mut body_rows[total_rows - 1u64], false, deep)
-        apply_row_break_override(mut p, mut body_rows[total_rows - 1u64], BreakValue.Auto, trailing_break)
+        let deep = can_take[last] && !headers.is_empty() && footers.is_empty() && bottom_captions.is_empty()
+        trailing_break = take_cell_edge_break(mut p, mut body_rows[last], false, deep, mut took_break[last])
     }
     let repeat_thead = p.repeats_table_groups(headers.view_of(), thead_h)
     let repeat_thead_h = if repeat_thead { thead_h } else { 0.0 }
@@ -9141,15 +9160,13 @@ priv fn Paginator.place_table(
         let row_fits_now = (row.rect.h + (if reserve_tfoot_h > 0.0 { spacing_v } else { 0.0 }) + reserve_tfoot_h) <= p.remaining_h() + FIT_SLACK
         let row_page = p.cur_page
         let in_last_slice: Vec<bool> = []
-        let beside_span = false
-        for a in active_rowspans { beside_span = beside_span || a.end_row > r_idx }
         let row_has_forced_inner_break = row_frag && children_have_forced_break(row, p.style_pool, p.cur_page_name)
         if (!row_fits_now || row_has_forced_inner_break) && row_frag {
             place_fragmented_table_row(
-                mut p, move row, false, table, headers.view_of(), footers.view_of(), x_offset, spacing_v, repeat_thead_h,
+                mut p, move row, r_idx > 0u64 && rows_on_page == 0u64, table, headers.view_of(), footers.view_of(), x_offset, spacing_v, repeat_thead_h,
                 repeat_tfoot, reserve_tfoot_h, draw_table_chrome, table_bdr_collapse, table_e.border.top,
                 mut slice_start_page, mut slice_start_y, mut slice_box_start_idx,
-                mut is_first_table_page, mut rows_on_page, mut table_started_on_empty_page, beside_span, mut in_last_slice,
+                mut is_first_table_page, mut rows_on_page, mut table_started_on_empty_page, took_break[r_idx], mut in_last_slice,
                 fixed_boxes, mut fonts, images,
             )
         } else {
@@ -9319,7 +9336,10 @@ priv fn Paginator.place_table(
     // Emit bottom <caption> boxes AFTER <tfoot> & table chrome
     if !p.page_limit_hit {
         place_table_emit_captions(mut p, move bottom_captions, x_offset, true)
-        p.ensure_page_for_side(trailing_brk_after)
+        let final_trailing = merge_break_values(trailing_brk_after, trailing_break)
+        if is_forced_break(final_trailing) {
+            p.ensure_page_for_side(final_trailing)
+        }
     }
 }
 

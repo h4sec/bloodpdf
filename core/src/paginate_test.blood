@@ -544,7 +544,7 @@ test "a tall table row with a page break at the edge of its cell keeps all lines
     let lines = ""
     for i in 0..16u32 { lines.push("Row$i<br>") }
     for side in ["before", "after"] {
-        let row = "<tr><td><div style='break-$side:page'>$open$lines$close</div></td></tr>"
+        let row = "<tr><td><div><div style='break-$side:page'>$open$lines$close</div></div></td></tr>"
         for body in ["<table><tr><td>First</td></tr>$row<tr><td>Last</td></tr></table>", "<table><thead><tr><td>Header</td></tr></thead>$row</table>"] {
             let out = pt_run_paginate(
                 "<style>@page { size: 300pt 200pt; margin: 0 } body { margin: 0; font: 10pt/20pt sans-serif } table { border-spacing: 0 } td { padding: 0 }</style>$body",
@@ -585,9 +585,11 @@ test "a page break in a table cell loses no lines that go on below the row" {
     }
 }
 
-test "a page break in or beside a cell that spans the next row stays in its cell" {
+test "page breaks that are not taken out of a table cell work as before" {
     let group = "<tr><td rowspan='3'>Group</td><td>First</td></tr>"
     let (row, next) = ("<tr><td>First</td></tr><tr style='height:40pt'>", "<tr style='height:40pt'><td>Next</td></tr>")
+    let head = "<thead><tr><td>Head</td></tr></thead>"
+    let avoid = "<td style='padding:10pt 0'><div style='break-inside:avoid'>Alpha<br>Beta<br>Gamma<br>Delta</div></td>"
     for (rows, pages) in [
         // A row that is split over pages beside a cell from an earlier row
         ("$group<tr><td><div class='b'>Alpha<br>Beta<br>Gamma<br>Delta<br>Epsilon<br>Zeta</div></td></tr><tr><td>Next</td></tr>",
@@ -605,6 +607,25 @@ test "a page break in or beside a cell that spans the next row stays in its cell
         // A break of a row itself, which ends the page above the next row as before
         ("<tr><td>First</td><td rowspan='3' class='c'><div>Alpha<br>Beta</div></td></tr><tr class='b'><td>One<br>Two<br>Three<br>Four<br>Five</td></tr><tr><td>Next</td></tr>",
             "First One Three Alpha Beta|Four Five|Next"),
+        // Columns in the last row of a spanning cell
+        ("<tr><td rowspan='2'>Group</td><td>First</td></tr><tr><td class='b'><div style='columns:2'>Alpha<br>Beta<br>Gamma<br>Delta<br>Epsilon<br>Zeta<br>Eta<br>Theta<br>Iota<br>Kappa<br>Lambda<br>Mu</div></td></tr><tr><td>Next</td></tr>",
+            "Group First Alpha Theta|Iota Mu|Next"),
+        // No page with only the header, for a break of the row itself and one on the box in the last row
+        ("$head<tr><td>First</td></tr><tr class='b'>$avoid</tr><tr><td>Next</td></tr>", "First Head|Alpha Beta Head|Gamma Delta Head|Next Head"),
+        ("$head<tr><td>First</td></tr><tr>${avoid.replace("<div", "<div class='b'")}</tr>", "First Head|Alpha Beta Head|Gamma Delta Head"),
+        // One header, where a break that stays in its cell comes before one that is taken out
+        ("$head<tr><td><div style='contain:layout'><div class='b'>Alpha</div></div></td></tr><tr><td><div style='break-before:page'>Beta<br>Gamma<br>Delta<br>End</div></td></tr>",
+            "Alpha Head|Beta Delta End Head"),
+        ("$head<tr><td><div class='b'>Alpha</div></td></tr><tr><td><div class='b'>Beta</div></td></tr><tr><td><div style='contain:layout'><div style='break-before:page'>Gamma</div></div></td></tr>",
+            "Alpha Head|Beta Head|Gamma Head"),
+        // Layout containment keeps breaks in the box
+        ("<tr><td>First</td></tr><tr><td><div style='contain:layout'><div style='break-before:page'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
+            "First Alpha Side Next"),
+        ("<tr><td>First</td></tr><tr><td><div style='contain:content'><div class='b'>Alpha</div></div></td><td>Side</td></tr><tr><td>Next</td></tr>",
+            "First Alpha Side Next"),
+        // A footnote has its room below the lines
+        ("<tr><td>First</td></tr><tr><td><div class='b'>Alpha<span style='float:footnote'>Note<br>Note<br>End</span><br>Beta<br>Gamma</div></td></tr><tr><td>Next</td></tr>",
+            "First|Alpha Note End|Beta Gamma|Next"),
     ] {
         // As a PDF, where finished pages are written before the rest is placed
         let opts = RenderOptions.default()
