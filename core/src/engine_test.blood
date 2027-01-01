@@ -3989,13 +3989,17 @@ test "what follows a streamed table is placed as after a short one if the pages 
         assert m == n + 2u32 && expected[1].len() == 1u64
         assert found == expected
     }
-    // A box at the end of a wrapper is as wide as its page, or as a wrapper with a width.
+    // A box at the end of a wrapper is as wide as the wrapper is on that page.
     let opts = RenderOptions.default()
     opts.compress = false
-    for (css, width) in [("", "260.25"), ("main{width:100%}", "260.25"), ("main{width:160pt}", "159.75")] {
-        for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee}", "<p>A</p>")] {
-            for rows in [130u64, 150u64] {
-                let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:first{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}$css$made</style></head><body><main><table>${engine_test_rows(rows)}</table>$end</main></body></html>", opts)
+    for (css, width) in [
+        ("", "260.25"), ("main{width:100%}", "260.25"), ("main{width:50%}", "130.5"),
+        ("main{width:160pt}", "159.75"), ("body{width:100%;max-width:160pt}", "159.75"),
+    ] {
+        for (made, end) in [("main::after{content:'A';display:block;background:#eee}", ""), ("p{background:#eee;break-before:page}", "<p>A</p>")] {
+            // The first page is narrower, or every other one before the last.
+            for page in [":first", if end.is_empty() { ":left" } else { ":right" }] {
+                let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page$page{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td,p{margin:0;padding:0}$css$made</style></head><body><main><table>${engine_test_rows(130u64)}</table>$end</main></body></html>", opts)
                 assert engine_test_count_ascii(res.pdf_bytes.view_of(), " $width ") == 1u32
             }
         }
