@@ -3948,6 +3948,29 @@ test "cells of several lines far down a streamed table don't widen their column"
     }
 }
 
+test "cells with boxes side by side far down a streamed table widen their column" {
+    let rows = engine_test_rows(135u64, "<tr><td>Row</td><td>COL</td></tr>")
+    for (css, cell) in [
+        ("", "<div style='DISPLAY: inline'>CALIFORNIA</div><div style='display:inline'>LOUISIANA</div>"),
+        ("li{display:inline-block}", "<ul><li>CALIFORNIA</li><li>LOUISIANA</li></ul>"),
+        (".a .row{display:flex}", "<div class='b row'><div>CALIFORNIA</div><div>LOUISIANA</div></div>"),
+        ("#g{display:grid;grid-template-columns:auto auto}", "<section id=g><p>CALIFORNIA</p><p>LOUISIANA</p></section>"),
+        ("td [title]{float:left}", "<div title='x'>CALIFORNIA</div><div title='y'>LOUISIANA</div>"),
+    ] {
+        let style = "table{width:60pt}td{white-space:nowrap}$css"
+        let (early, _) = engine_test_places(style, "<table class=a><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
+        let (late, _) = engine_test_places(style, "<table class=a>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
+        assert early[0].len() == 136u64 && late[0].len() == 136u64
+        assert late[0][0].0 > early[0][0].0 - 0.01
+    }
+    // Rules for other elements leave a cell its lines.
+    let style = "table{width:60pt}header{display:flex}p::after{display:flex}"
+    let cell = "<p>California</p><p>California</p>"
+    let (early, _) = engine_test_places(style, "<table><tr><td>$cell</td><td>COL</td></tr>$rows</table>", ["COL"])
+    let (late, _) = engine_test_places(style, "<table>$rows<tr><td>$cell</td><td>COL</td></tr></table>", ["COL"])
+    assert std.f64.abs(early[0][0].0 - late[0][0].0) < 0.01
+}
+
 test "what follows a streamed table is placed as after a short one if the pages differ" {
     let words: [str] = ["LOOSE", "PARA", "TAIL"]
     // With 40 rows more, the last one is two pages later.
@@ -3962,6 +3985,13 @@ test "what follows a streamed table is placed as after a short one if the pages 
         let (found, m) = engine_test_places(css, "$start<table>${engine_test_rows(rows + 40u64)}</table>$end", words)
         assert m == n + 2u32 && expected[1].len() == 1u64
         assert found == expected
+    }
+    // The box that a wrapper generates at its end is as wide as its page.
+    let opts = RenderOptions.default()
+    opts.compress = false
+    for rows in [110u64, 150u64] {
+        let res = render_html_to_pdf("<!DOCTYPE html><html><head><style>@page{size:300pt 240pt;margin:20pt}@page:first{margin-right:60pt}body{margin:0;font:8pt/10pt sans-serif}table{border-spacing:0}td{padding:0}main::after{content:'A';display:block;background:#eee}</style></head><body><main><table>${engine_test_rows(rows)}</table></main></body></html>", opts)
+        assert engine_test_count_ascii(res.pdf_bytes.view_of(), "20.25 109.5 260.25 10.5 re") == 1u32
     }
     // It fits on the narrowest page that it may be on, whichever that is.
     for css in [

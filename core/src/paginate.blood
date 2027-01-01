@@ -17683,7 +17683,7 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
     let brk_after = if is_forced_break(table_brk) { table_brk } else { sess.tbody_brk_after }
     let _ = sess_flush_late_positioned(mut sess, mut fonts, images.view_of())
 
-    sess.p.laid_page_w = sess.tail_page_w
+    let first_w = sess.p.laid_page_w
     // Unwind open wrapper frames (innermost -> outermost, ending with <body>), placing each
     // wrapper's trailing siblings and emitting its final chrome slice!
     let prev_mb = box_margin(sess.table, sess.p.edge_pool).bottom
@@ -17697,10 +17697,12 @@ pub fn StreamingPaginatorSession.close_table_and_body_wrapped(
             let eof_trails = std.mem.take(mut trailing_levels[lvl])
             // Content that is parsed after the table is laid out on its own, from the wrapper's content edge.
             let eof_x = place_x + wf.box_shell.rect.x
+            sess.p.laid_page_w = sess.tail_page_w
             sess_place_flow_boxes(mut sess, move eof_trails, eof_x, mut prev_mb, mut brk_after, mut fonts, images.view_of())
         }
         // Laid out with the first rows: only content that the wrapper generates at its end.
         let end_content = std.mem.take(mut wf.trailing_boxes)
+        sess.p.laid_page_w = first_w
         sess_place_flow_boxes(mut sess, move end_content, wf.x_offset, mut prev_mb, mut brk_after, mut fonts, images.view_of())
         let wf_mb = box_margin(wf.box_shell, sess.p.edge_pool).bottom
         let wf_brk = sess.p.style_pool.styles[wf.box_shell.style_id.to_u64()].break_after

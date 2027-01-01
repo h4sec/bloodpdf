@@ -14179,6 +14179,32 @@ pub fn CssStyleSession.can_stream_children(s: CssStyleSession) -> bool {
     !s.index.need_elem_cnt && !s.index.need_prev_elem && !s.index.need_type_idx
 }
 
+// The classes, ids and tags of elements that the document's rules can put beside each other or
+// whose content they can lay out in a row; "*": any element.
+pub fn CssStyleSession.side_by_side_names(s: CssStyleSession) -> Map<str, bool> {
+    let names: Map<str, bool> = Map.new()
+    for r in s.index.rules {
+        if r.is_ua || r.sel.pseudo_elem != CssPseudoElem.None { continue }
+        let side_by_side = for d in r.declarations {
+            let value = std.text.ascii_lower_str(d.value).trim()
+            if std.text.eq_ignore_ascii_case(d.property, "display") && !packed_str_has(";block;none;list-item;flow-root;", value)
+                || std.text.eq_ignore_ascii_case(d.property, "float") && value != "none"
+                || std.text.eq_ignore_ascii_case(d.property, "columns") || std.text.eq_ignore_ascii_case(d.property, "column-count")
+            { break true }
+        } else { false }
+        if !side_by_side { continue }
+        let subject = r.sel.compounds[r.sel.compounds.len() - 1]
+        names.insert(
+            if !subject.ids.is_empty() { subject.ids[0].clone() }
+            else if !subject.classes.is_empty() { subject.classes[0].clone() }
+            else if !subject.tag.is_empty() { subject.tag.clone() }
+            else { "*" },
+            true,
+        )
+    }
+    names
+}
+
 pub fn CssStyleSession.node_style_id(s: CssStyleSession, node_id: u32) -> u32 {
     let idx = node_id.to_u64()
     if idx < s.node_style.len() { s.node_style[idx] } else { 0u32 }

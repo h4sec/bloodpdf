@@ -2535,8 +2535,31 @@ priv fn note_col_line(mut cols: Vec<(LongTexts, LongTexts)>, col: u64, colspan: 
     for word in line.split(" ") { cols[col].0.note(word, lists) }
 }
 
-// For each column its longest words and its longest lines
-pub fn StreamingHtmlParser.scan_remaining_tbody_col_tokens(p: StreamingHtmlParser) -> Vec<(str, str)> {
+// Whether a start tag can put boxes side by side: by a name in `side_names` or its style attribute.
+priv fn html_may_set_side_by_side(name: view str, attrs: view str, side_names: Map<str, bool>) -> bool {
+    if side_names.lookup("*") is .Some(_) || side_names.lookup(std.text.ascii_lower_str(name.to_owned())) is .Some(_) { return true }
+    let n = attrs.len()
+    let k: u64 = 0u64
+    while k < n {
+        let b = attrs.byte(k)
+        if b <= 32u8 || b == '"' || b == '\'' || b == '=' || b == ';' || b == '>' {
+            k += 1u64
+            continue
+        }
+        let from = k
+        while k < n && attrs.byte(k) > 32u8 && attrs.byte(k) != '"' && attrs.byte(k) != '\'' && attrs.byte(k) != '=' && attrs.byte(k) != ';' && attrs.byte(k) != '>' { k += 1u64 }
+        let word: view str = attrs[from..k]
+        if side_names.lookup(word) is .Some(_) { return true }
+        for prop in ["display", "float", "column"] {
+            if word.len() >= prop.len() && std.text.eq_ignore_ascii_case(word[0u64..prop.len()], prop) { return true }
+        }
+    }
+    false
+}
+
+// For each column its longest words and its longest lines. A cell with an element that can put
+// boxes side by side (`side_names`: CssStyleSession.side_by_side_names) is one line from there on.
+pub fn StreamingHtmlParser.scan_remaining_tbody_col_tokens(p: StreamingHtmlParser, side_names: Map<str, bool>) -> Vec<(str, str)> {
     let cols: Vec<(LongTexts, LongTexts)> = []
     let s = p.buf_str
     let n = s.len()
@@ -2548,6 +2571,7 @@ pub fn StreamingHtmlParser.scan_remaining_tbody_col_tokens(p: StreamingHtmlParse
     let cur_colspan: u64 = 1u64
     let cell_buf = std.bytes.Bytes.new()
     let lists: u64 = 0u64
+    let side_by_side = false
     let flush_cell = false
     while i < n {
         let b = s.byte(i)
@@ -2577,10 +2601,17 @@ pub fn StreamingHtmlParser.scan_remaining_tbody_col_tokens(p: StreamingHtmlParse
                 tag_end += 1
             }
             let name: view str = s[ns..ne]
-            if in_cell && table_depth == 0u32 && html_ends_line(name) {
-                note_col_line(mut cols, cur_col, cur_colspan, lists, mut cell_buf)
-                if packed_str_has(";ul;ol;menu;dl;", std.text.ascii_lower_str(name.to_owned())) {
-                    if !close { lists += 1u64 } else if lists > 0u64 { lists -= 1u64 }
+            if in_cell && table_depth == 0u32 {
+                if !close && !side_by_side { side_by_side = html_may_set_side_by_side(name, s[ne..tag_end], side_names) }
+                if html_ends_line(name) {
+                    if !side_by_side {
+                        note_col_line(mut cols, cur_col, cur_colspan, lists, mut cell_buf)
+                    } else if std.text.eq_ignore_ascii_case(name, "br") {
+                        b_byte(mut cell_buf, ' ')
+                    }
+                    if packed_str_has(";ul;ol;menu;dl;", std.text.ascii_lower_str(name.to_owned())) {
+                        if !close { lists += 1u64 } else if lists > 0u64 && !side_by_side { lists -= 1u64 }
+                    }
                 }
             }
             if std.text.eq_ignore_ascii_case(name, "table") {
@@ -2631,6 +2662,7 @@ pub fn StreamingHtmlParser.scan_remaining_tbody_col_tokens(p: StreamingHtmlParse
                 }
                 if has_next_colspan {
                     cur_colspan = next_colspan
+                    side_by_side = html_may_set_side_by_side(name, s[ne..tag_end], side_names)
                 }
             }
             i = tag_end

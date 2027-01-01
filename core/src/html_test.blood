@@ -1106,7 +1106,7 @@ test "test_reg180_scan_remaining_tbody_omitted_close_tags" {
             HtmlFeedStep.NeedMore | HtmlFeedStep.Done => break
             HtmlFeedStep.BatchReady { .. } => {
                 saw_batch = true
-                let cols = p.scan_remaining_tbody_col_tokens()
+                let cols = p.scan_remaining_tbody_col_tokens(Map.new())
                 assert cols.len() == 6u64
                 assert cols[0].0 == "COL0_KEEP_LONGER"
                 assert cols[1].0 == "COL1_LONGEST_WORD"
@@ -1306,7 +1306,7 @@ test "test_streamed_colspan_attr_boundaries" {
     let p = StreamingHtmlParser.new()
     let html = "<tr><td data-colspan=\"2\">colzero000</td><td mycolspan=\"3\">colone111</td></tr><tr><td COLSPAN=\"2\">skipspan2</td><td>coltwo222</td></tr><tr><td data-x=\"colspan=5\" colspan=\"3\">skipspan3</td><td>colthree333</td></tr><tr><td colspan=\"2\">unclosedspan<td>unclosed2</td><td colspan=\"2\" colspan=\"4\">dupfirst</td><td>unclosed5</td></tr><tr><td colspan=\"100\">hugespan</td><td>afterhuge</td></tr></tbody></table>"
     p.feed_owned_str(html)
-    let cols = p.scan_remaining_tbody_col_tokens()
+    let cols = p.scan_remaining_tbody_col_tokens(Map.new())
     assert cols.len() == 6u64
     assert cols[0].0 == "colzero000"
     assert cols[1].0 == "colone111"
@@ -1318,7 +1318,7 @@ test "test_streamed_colspan_attr_boundaries" {
     let p2 = StreamingHtmlParser.new()
     let html2 = "<tr><td>a</td><td>unclosedprevcell<tr><td>r0</td><td\tcolspan = '2'>r1</td><td>r3</td></tr></tbody></table>"
     p2.feed_owned_str(html2)
-    let cols2 = p2.scan_remaining_tbody_col_tokens()
+    let cols2 = p2.scan_remaining_tbody_col_tokens(Map.new())
     assert cols2.len() == 4u64
     assert cols2[0].0 == "r0"
     assert cols2[1].0 == "unclosedprevcell"
