@@ -546,6 +546,33 @@ test "html5 metadata title author subject and description priority" {
     assert t2.meta.author == ""
 }
 
+test "html5 metadata creator and producer are taken from the document, empty ones too" {
+    let named = parse_html("""
+        <html><head>
+            <meta NAME="Creator" CONTENT="Acme &amp; Sons">
+            <meta name="producer" content="Acme Billing 4.2">
+        </head><body></body></html>
+    """)
+    assert named.meta.creator == "Acme & Sons"
+    assert named.meta.is_creator_set
+    assert named.meta.producer == "Acme Billing 4.2"
+    assert named.meta.is_producer_set
+
+    let empty = parse_html("""
+        <html><head><meta name="creator" content=""><meta name="producer"></head><body></body></html>
+    """)
+    assert empty.meta.creator == ""
+    assert empty.meta.is_creator_set
+    assert empty.meta.producer == ""
+    assert empty.meta.is_producer_set
+
+    let unnamed = parse_html("<html><head></head><body></body></html>")
+    assert unnamed.meta.creator == BLOODPDF_CREATOR
+    assert !unnamed.meta.is_creator_set
+    assert unnamed.meta.producer == BLOODPDF_PRODUCER
+    assert !unnamed.meta.is_producer_set
+}
+
 test "html5 adversarial ssrf and external resource tags remain inert dom" {
     let html = """
         <html>
