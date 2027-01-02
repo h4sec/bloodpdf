@@ -7086,7 +7086,9 @@ pub fn StreamingPdfWriter.write_trailer_and_eof_with_named(
     }
 
     // Emit /Info (Obj 3), /Pages (Obj 2), optional /Outlines & /Catalog (Obj 1)
-    let info_date = if has_standard { pdf_date } else { "" }
+    // Without a standard the date stays out unless the caller gave one, so plain renders remain
+    // byte-identical across runs.
+    let info_date = if has_standard || !sw.std_cfg.creation_date.trim().is_empty() { pdf_date } else { "" }
     pdf_set_object(mut sw.w, sw.info_id, build_info_dict_bytes(eff_meta, info_date))
     pdf_set_object(mut sw.w, sw.pages_id, build_pages_dict_bytes(sw.page_obj_ids.view_of()))
     let outlines_id = emit_outlines_heights(
