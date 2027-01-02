@@ -526,6 +526,8 @@ priv struct Paginator {
     last_break_was_forced: bool = false
     // Total end margin dropped at page breaks so far.
     cut_margins: f64 = 0.0
+    // The next text block breaks before its last line, although that leaves too few lines on a page.
+    splits_few_lines: bool = false
     abs_cb_page: u32
     abs_cb_y: f64
     abs_cb_orig_y: f64
@@ -3133,8 +3135,46 @@ priv fn starts_too_late(b: LayoutBox, avail: f64, style_pool: StylePool, edge_po
         return last.rect.y + last.rect.h - b.rect.y > avail + FIT_SLACK
     }
     let ch = b.children[first]
+    // The only child fits, but not the end padding and border below it. Blink never leaves those alone
+    // on the next page, and there is no place inside to break, so the whole box moves.
+    let end_edge = e.border.bottom + e.padding.bottom
+    let ch_end = ch.rect.y + ch.rect.h - b.rect.y
+    let end_space = end_edge + edge_pool.edges[ch.edges_id.to_u64()].margin.bottom
+    if (b.kind == BoxKind.Block || inset <= 0.0) && end_edge > 0.0
+        && style_pool.styles[ch.style_id.to_u64()].float == FloatKind.None
+        && has_no_flow_child_after(b, first, style_pool)
+        && !(b.kind == BoxKind.Block && has_tight_break(ch, style_pool, edge_pool, depth + 1u32))
+        && !can_break_inside(ch, style_pool, depth + 1u32)
+        && ch_end <= avail + FIT_SLACK
+        && b.rect.h - ch_end <= end_space + FIT_SLACK
+    {
+        return true
+    }
     style_pool.styles[ch.style_id.to_u64()].float == FloatKind.None
         && starts_too_late(ch, avail - (ch.rect.y - b.rect.y), style_pool, edge_pool, depth + 1u32)
+}
+
+priv fn has_no_flow_child_after(b: LayoutBox, first: u64, style_pool: StylePool) -> bool {
+    for i in (first + 1u64)..b.children.len() {
+        if !is_out_of_flow(b.children[i], style_pool) { return false }
+    }
+    true
+}
+
+// Whether a box without a good place to break can still break before its last content, like in Blink:
+// before the last line of its only text block, or in the start padding of a flex column.
+priv fn has_tight_break(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, depth: u32) -> bool {
+    let st = style_pool.styles[b.style_id.to_u64()]
+    if b.children.is_empty() || st.break_inside == BreakValue.Avoid || has_definite_block_size(st) || depth >= MAX_PAGINATE_DEPTH {
+        return false
+    }
+    if b.kind == BoxKind.Flex {
+        let e = edge_pool.edges[b.edges_id.to_u64()]
+        return !is_flex_row(b, style_pool) && e.border.top + e.padding.top > 0.0
+    }
+    if b.kind != BoxKind.Block { return false }
+    if all_children_are_text_lines(b) { return b.children.len() > 1u64 }
+    b.children.len() == 1u64 && has_tight_break(b.children[0], style_pool, edge_pool, depth + 1u32)
 }
 
 priv fn is_out_of_flow(b: LayoutBox, style_pool: StylePool) -> bool {
@@ -4626,15 +4666,22 @@ priv fn step_place_frame(
                 // The end margin inside a flex item can go on after the break, unless the item is a flex column.
                 && (!frame.is_sized_item || frame.flex_row_gap.is_some() || c_rect_h + frame.trailing_margin <= rem_now + FIT_SLACK)
             {
-                if frame.child_slots[i] is .Some(child) && can_break_inside(child, p.style_pool, 0u32) {
+                let has_break_above = has_prior_in_slice || p.holds_room()
+                let splits_few = if frame.child_slots[i] is .Some(ch) {
+                    !has_break_above && frame.flex_row_gap.is_none() && !can_break_inside(ch, p.style_pool, 0u32)
+                        && has_tight_break(ch, p.style_pool, p.edge_pool, 0u32)
+                } else { false }
+                if frame.child_slots[i] is .Some(child) && (splits_few || can_break_inside(child, p.style_pool, 0u32)) {
                     // Leave a little less room than the child needs (more than FIT_SLACK less).
                     // The page then breaks at the last place inside it. Margins at its end do not count:
                     // a break drops them, so they would make room for all of the content.
                     let content_h = c_rect_h - end_margins_inside(child, p.style_pool, p.edge_pool, 0u32)
                     frame.held = (p.cur_page, rem_now - content_h + 0.1)
                     p.pages[p.cur_page.to_u64()].held_h += frame.held.1
-                } else if has_prior_in_slice || (p.holds_room() && !p.page_is_empty) {
+                    p.splits_few_lines = splits_few
+                } else if has_break_above || (frame.flex_row_gap.is_some() && frame.top_inset > 0.0) {
                     // Room is only held back where an outer box has a place to break before this child.
+                    // A flex column can also break in its start padding.
                     p.advance_page()
                 }
             }
@@ -4695,6 +4742,7 @@ priv fn Paginator.place_box_iterative(
             }
 
             p.pages[frame.held.0.to_u64()].held_h -= frame.held.1
+            p.splits_few_lines = false
             if frame.spills {
                 p.return_to(frame.slice_start_page, frame.slice_start_y + f64_max(0.0, frame.laid_h - frame.bot_inset))
                 frame.trailing_margin = 0.0
@@ -5036,7 +5084,7 @@ priv fn Paginator.try_dispatch_or_push_frame(
     // So does a box of which only the edge would stay here, unless a fresh page has no more room.
     let moves = !has_forced && !p.page_is_empty && p.cursor_y > p.continuation_top + FIT_SLACK && (box_h > rem + FIT_SLACK || (spills && !p.pages[p.cur_page.to_u64()].boxes.is_empty())) && (brk_inside == BreakValue.Avoid
         || (slot is .Some(b) && !p.pages[p.cur_page.to_u64()].boxes.is_empty()
-            && starts_too_late(b, rem, p.style_pool, p.edge_pool, 0u32)
+            && !p.splits_few_lines && starts_too_late(b, rem, p.style_pool, p.edge_pool, 0u32)
             && !starts_too_late(b, page_h, p.style_pool, p.edge_pool, 0u32)))
     if moves {
         p.advance_page()
@@ -5333,6 +5381,8 @@ priv fn Paginator.place_text_block(
     }
     let line_slots = wrap_box_slots(move lines)
     let is_first_slice = true
+    let splits_few_lines = p.splits_few_lines
+    p.splits_few_lines = false
     let idx: u64 = 0
 
     let first_page = p.cur_page
@@ -5386,7 +5436,7 @@ priv fn Paginator.place_text_block(
         }
 
         // Enforce orphans rule (unless breaking solely to avoid stranding block-end padding/border!)
-        if fit < orphans && idx + fit < total_lines && !p.page_is_empty && !(overflowed_only_bot_inset && fit >= 1u64) {
+        if fit < orphans && idx + fit < total_lines && !p.page_is_empty && !((overflowed_only_bot_inset || (splits_few_lines && is_first_slice)) && fit >= 1u64) {
             gaps[idx] = 0.0
             p.advance_page()
             if p.page_limit_hit { break }
@@ -5405,7 +5455,7 @@ priv fn Paginator.place_text_block(
 
         // Enforce widows rule (Blink block_layout_algorithm.cc:3185-3187 partial widow-pulling)
         let remaining_after = total_lines - (idx + fit)
-        if remaining_after > 0u64 && remaining_after < widows && fit > orphans {
+        if remaining_after > 0u64 && remaining_after < widows && fit > orphans && !(splits_few_lines && is_first_slice) {
             let needed = widows - remaining_after
             let target = if fit > needed { std.num.max(orphans, fit - needed) } else { orphans }
             if target < fit {
@@ -5414,7 +5464,7 @@ priv fn Paginator.place_text_block(
         }
         // The page could hold all lines, but has to break before the end of a container.
         // Then a break above the block is better than one that leaves too few lines after it.
-        if is_first_slice && p.holds_room() && !p.page_is_empty
+        if is_first_slice && !splits_few_lines && p.holds_room() && !p.page_is_empty
             && idx + fit < total_lines && total_lines - (idx + fit) < widows
         {
             gaps[idx] = 0.0

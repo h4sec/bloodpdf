@@ -5080,6 +5080,24 @@ test "end padding moves only the last good place to break along with it" {
     assert pt_places("<div class=\"end\"><div style=\"height:170px\"></div>${table}<thead>${row}x</td></tr></thead>${row}ONE<br>TWO<br>SIX<br>TEN</td></tr></table></div>") == "ONE 2:20 TWO 2:40 SIX 2:60 TEN 2:80 "
 }
 
+test "the end padding of a box with a single child is not left alone on the next page" {
+    let page = "<div style=\"height:254px\"></div>"
+    // One line, one picture, one table: no place to break inside, so the box moves as a whole.
+    assert pt_places("${page}<div class=\"end\"><p>ONE</p></div><p>TWO</p>") == "ONE 2:0 TWO 2:40 "
+    assert pt_places("${page}<div class=\"end\"><div><p>ONE</p></div></div><p>TWO</p>") == "ONE 2:0 TWO 2:40 "
+    assert pt_places("${page}<div style=\"border-bottom:20px solid\"><p>ONE</p></div><p>TWO</p>") == "ONE 2:0 TWO 2:40 "
+    // Two or three lines: the last one goes along with the padding.
+    assert pt_places("<div style=\"height:234px\"></div><div class=\"end\"><p>ONE<br>TWO</p></div>") == "ONE 1:254 TWO 2:0 "
+    assert pt_places("<div style=\"height:214px\"></div><div class=\"end\"><p>ONE<br>TWO<br>SIX</p></div>") == "ONE 1:234 TWO 1:254 SIX 2:0 "
+    // A flex column breaks in its start padding, or moves as a whole without one. It keeps its lines together.
+    let column = "<main class=\"end col\""
+    assert pt_places("<div style=\"height:244px\"></div>${column} style=\"padding-top:10px\"><p>ONE</p></main>") == "ONE 2:0 "
+    assert pt_places("<div style=\"height:224px\"></div>${column} style=\"padding-top:10px\"><p>ONE<br>TWO</p></main>") == "ONE 2:0 TWO 2:20 "
+    assert pt_places("${page}${column}><p>ONE</p></main>") == "ONE 2:0 "
+    // With room for the padding, nothing moves.
+    assert pt_places("<div style=\"height:240px\"></div><div class=\"end\"><p>ONE</p></div><p>TWO</p>") == "ONE 1:260 TWO 2:0 "
+}
+
 // With collapsed borders, the repeated footer row's bottom border sticks out below the row by half
 // its width: the rows that fit on a page leave room for it, so it stays inside the page area.
 test "paginate repeated table footer keeps its collapsed bottom border on the page" {
