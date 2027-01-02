@@ -39,7 +39,7 @@ priv fn img_base64_val(b: u8) -> i32 {
 }
 
 pub fn decode_base64(input: str) -> Vec<u8> fails { PdfError } {
-    let n = input.len()
+    let n = str_len(input)
     let out = std.bytes.Bytes.with_capacity((n * 3) / 4 + 4)
     let buf: u32 = 0
     let bits: u32 = 0
@@ -103,7 +103,7 @@ priv fn img_hex_val(b: u8) -> i32 {
 }
 
 priv fn img_percent_decode_bytes_lenient(s: str) -> Vec<u8> {
-    let n = s.len()
+    let n = str_len(s)
     let out = std.bytes.Bytes.with_capacity(n)
     let i: u64 = 0
     while i < n {
@@ -128,7 +128,7 @@ priv fn img_percent_decode_bytes_lenient(s: str) -> Vec<u8> {
 // ============================================================================
 
 priv fn is_data_uri_prefix(s: str) -> bool {
-    s.len() >= 5u64
+    str_len(s) >= 5u64
         && (s.byte(0) | 32u8) == 100u8
         && (s.byte(1) | 32u8) == 97u8
         && (s.byte(2) | 32u8) == 116u8
@@ -146,7 +146,7 @@ pub fn decode_data_uri_fast(id: u32, uri: str) -> DataUriPayload fails { PdfErro
 
 priv fn decode_data_uri_impl(id: u32, uri: str, allow_passthrough: bool) -> DataUriPayload fails { PdfError } {
     let trimmed = uri.trim()
-    if trimmed.len() < 5 {
+    if str_len(trimmed) < 5 {
         fail PdfError { message: "invalid data URI: too short" }
     }
     if !is_data_uri_prefix(trimmed) {
@@ -174,8 +174,8 @@ priv fn decode_data_uri_impl(id: u32, uri: str, allow_passthrough: bool) -> Data
     for pi in 0..parts.len() {
         let part = parts[pi].trim()
         if pi == 0 {
-            if part.len() > 0 { mime = part }
-        } else if part == "base64" {
+            if str_len(part) > 0 { mime = part }
+        } else if str_eq(part, "base64") {
             is_base64 = true
         }
     }
@@ -1494,6 +1494,7 @@ priv fn img_preencode_for_cache(mut img: DecodedImage) {
     }
 }
 
+@inline(never)
 pub fn ImageCache.new() -> ImageCache {
     ImageCache {
         named: []
@@ -1682,7 +1683,7 @@ priv fn img_cache_lookup_registered(c: ImageCache, h: u64, raw: [u8]) -> Option<
 
 priv fn img_cache_lookup_uri(c: ImageCache, h: u64, src: str, id: u32) -> Option<DecodedImage> {
     for entry in c.cached {
-        if entry.hash != h || entry.raw_len != src.len() { continue }
+        if entry.hash != h || entry.raw_len != str_len(src) { continue }
         if entry.key is ImageCacheKey.DataUri { uri } {
             if uri == src { return .Some(img_clone_with_id(entry.image, id)) }
         }
@@ -1725,7 +1726,7 @@ pub fn ImageCache.resolve_src(mut c: ImageCache, assigned_id: u32, src: str) -> 
     if !is_data_uri_prefix(trimmed) { return .None }
 
     let uri_h = img_fnv1a_str(trimmed)
-    let uri_len = trimmed.len()
+    let uri_len = str_len(trimmed)
     if img_cache_lookup_uri(c, uri_h, trimmed, assigned_id) is .Some(hit) {
         return .Some(DataUriPayload.Image { image: hit })
     }

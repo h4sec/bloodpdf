@@ -22,12 +22,14 @@ priv const HEX_DIGITS: [u8; 16] = [
     56u8, 57u8, 65u8, 66u8, 67u8, 68u8, 69u8, 70u8,
 ]
 
+@inline(never)
 priv fn push_hex_u8(mut b: std.bytes.Bytes, v: u8) -> () {
     let u = v.to_u64()
     let buf: [u8; 2] = [HEX_DIGITS[u >> 4u64], HEX_DIGITS[u & 0xFu64]]
     b.push_bytes(buf)
 }
 
+@inline(never)
 priv fn push_hex_u16(mut b: std.bytes.Bytes, v: u16) -> () {
     let u = v.to_u64()
     let buf: [u8; 4] = [
@@ -182,6 +184,7 @@ priv fn round_milli(v: f64) -> f64 {
 }
 
 // Fast, deterministic fixed-point formatter (never outputs scientific notation)
+@inline(never)
 priv fn push_num(mut b: std.bytes.Bytes, v: f64) -> () {
     if v > -100000000.0 && v < 100000000.0 {
         push_num_milli(mut b, (if v < 0.0 { v * 1000.0 - 0.5 } else { v * 1000.0 + 0.5 }).to_i64())
@@ -223,14 +226,17 @@ priv fn push_num_prec(mut b: std.bytes.Bytes, v: f64, scale_f: f64, scale_u: u64
     }
 }
 
+@inline(never)
 priv fn push_num_6(mut b: std.bytes.Bytes, v: f64) -> () {
     push_num_prec(mut b, v, 1000000.0, 1000000u64, 100000u64, true)
 }
 
+@inline(never)
 priv fn push_num_8(mut b: std.bytes.Bytes, v: f64) -> () {
     push_num_prec(mut b, v, 100000000.0, 100000000u64, 10000000u64, false)
 }
 
+@inline(never)
 priv fn push_color_comp(mut b: std.bytes.Bytes, c: u8) -> () {
     if c == 0u8 {
         b_byte(mut b, 48u8)
@@ -299,11 +305,13 @@ priv fn push_obj_ref(mut b: std.bytes.Bytes, id: u32) -> () {
     b_str(mut b, " 0 R")
 }
 
+@inline(never)
 priv fn push_key_ref(mut b: std.bytes.Bytes, key: str, id: u32) -> () {
     b_str(mut b, key)
     push_obj_ref(mut b, id)
 }
 
+@inline(never)
 priv fn push_key_u64(mut b: std.bytes.Bytes, key: str, v: u64) -> () {
     b_str(mut b, key)
     b.push_u64(v)
@@ -416,7 +424,7 @@ priv fn push_u64_padded10(mut b: std.bytes.Bytes, val: u64) -> () {
 priv fn push_pdf_name(mut b: std.bytes.Bytes, name: str) -> () {
     b_byte(mut b, 47u8) // '/'
     for i in 0..name.len() {
-        let ch = name.byte(i)
+        let ch = str_byte(name, i)
         if ch > 32 && ch < 127
             && ch != 40 && ch != 41 && ch != 60 && ch != 62
             && ch != 91 && ch != 93 && ch != 123 && ch != 125
@@ -430,10 +438,11 @@ priv fn push_pdf_name(mut b: std.bytes.Bytes, name: str) -> () {
     }
 }
 
+@inline(never)
 priv fn push_pdf_literal_ascii(mut b: std.bytes.Bytes, s: str) -> () {
     b_byte(mut b, 40u8) // '('
     for i in 0..s.len() {
-        let ch = s.byte(i)
+        let ch = str_byte(s, i)
         if ch == 40 || ch == 41 || ch == 92 {
             b_byte(mut b, 92u8)
             b_byte(mut b, ch)
@@ -454,7 +463,7 @@ priv fn push_pdf_literal_ascii(mut b: std.bytes.Bytes, s: str) -> () {
 
 priv fn is_pure_ascii(s: str) -> bool {
     for i in 0..s.len() {
-        let ch = s.byte(i)
+        let ch = str_byte(s, i)
         if ch >= 128 {
             return false
         }
@@ -572,6 +581,7 @@ priv fn pdf_writer_new() -> PdfWriter {
     PdfWriter { objects: [], next_id: 1, deflate: DeflateScratch.new() }
 }
 
+@inline(never)
 priv fn pdf_alloc_id(mut w: PdfWriter) -> u32 {
     let id = w.next_id
     w.next_id += 1
@@ -597,6 +607,7 @@ priv fn pdf_set_object(mut w: PdfWriter, id: u32, move body: Vec<u8>) -> () {
     w.objects.push(PdfObject { id, body })
 }
 
+@inline(never)
 priv fn pdf_add_object(mut w: PdfWriter, move body: Vec<u8>) -> u32 {
     let id = pdf_alloc_id(mut w)
     w.objects.push(PdfObject { id, body })
@@ -645,6 +656,7 @@ priv fn pdf_add_stream_object(mut w: PdfWriter, dict_inner: [u8], raw_data: [u8]
 // Font Embedding (Standard 14 Type1 & Type0/CIDFontType2 Identity-H)
 // ============================================================================
 
+@inline(never)
 priv fn scale_metric_1000(val: i16, upem: u16) -> i64 {
     if upem == 0 || upem == 1000 {
         return val.to_i64()
@@ -685,7 +697,7 @@ priv fn emit_font_resource(mut w: PdfWriter, font: PdfFontResource, compress: bo
         let b = std.bytes.Bytes.new()
         b_str(mut b, "<< /Type /Font /Subtype /Type1 /BaseFont ")
         push_pdf_name(mut b, base_name)
-        if base_name != "Symbol" && base_name != "ZapfDingbats" {
+        if !str_eq(base_name, "Symbol") && !str_eq(base_name, "ZapfDingbats") {
             b_str(mut b, " /Encoding /WinAnsiEncoding")
         }
         b_str(mut b, " >>")
@@ -1549,9 +1561,16 @@ priv fn emit_radial_gradient_shading(
     .Some(RadialShadingResult { sh_idx, gs_idx, cm, stop_alpha })
 }
 
+@inline(never)
+priv fn pdf_push_rgb_u8(mut s: Vec<u8>, c: Color) -> () {
+    vpush_u8(mut s, c.r)
+    vpush_u8(mut s, c.g)
+    vpush_u8(mut s, c.b)
+}
+
 priv fn push_be_u16(mut buf: Vec<u8>, v: u16) -> () {
-    buf.push(((v >> 8u16) & 0xFFu16).to_u8())
-    buf.push((v & 0xFFu16).to_u8())
+    vpush_u8(mut buf, ((v >> 8u16) & 0xFFu16).to_u8())
+    vpush_u8(mut buf, (v & 0xFFu16).to_u8())
 }
 
 priv fn encode_coord16(v: f64, vmin: f64, vmax: f64) -> u16 {
@@ -1628,7 +1647,7 @@ priv fn build_conic_type6_shading(
 
             // Type 6 Coons patch: flag 0, 12 control points, 4 corner colors
             // Corner 0 (p0)=C (sc0), Corner 1 (p3)=C (sc1), Corner 2 (p6)=P1 (sc1), Corner 3 (p9)=P0 (sc0)
-            stream.push(0u8)
+            vpush_u8(mut stream, 0u8)
             // p0, p1, p2, p3 = C
             for _ in 0..4u64 {
                 push_be_u16(mut stream, cx16)
@@ -1642,12 +1661,13 @@ priv fn build_conic_type6_shading(
             push_lerp_edge16(mut stream, p0x, p0y, cx_pdf, cy_pdf, xmin, xmax, ymin, ymax, false)
             // 4 corner colors: c0=sc0, c1=sc1, c2=sc1, c3=sc0
             if is_gray {
-                stream.push(sc0.a); stream.push(sc1.a); stream.push(sc1.a); stream.push(sc0.a)
+                vpush_u8(mut stream, sc0.a); vpush_u8(mut stream, sc1.a)
+                vpush_u8(mut stream, sc1.a); vpush_u8(mut stream, sc0.a)
             } else {
-                stream.push(sc0.r); stream.push(sc0.g); stream.push(sc0.b)
-                stream.push(sc1.r); stream.push(sc1.g); stream.push(sc1.b)
-                stream.push(sc1.r); stream.push(sc1.g); stream.push(sc1.b)
-                stream.push(sc0.r); stream.push(sc0.g); stream.push(sc0.b)
+                pdf_push_rgb_u8(mut stream, sc0)
+                pdf_push_rgb_u8(mut stream, sc1)
+                pdf_push_rgb_u8(mut stream, sc1)
+                pdf_push_rgb_u8(mut stream, sc0)
             }
         }
         i += 1u64
@@ -1775,6 +1795,7 @@ priv fn push_elliptical_arc_cubics(
     push_arc_cubics_n(mut s, cx, cy, rx, ry, a0, a1, segs)
 }
 
+@inline(never)
 priv fn push_rounded_rect_path(mut s: std.bytes.Bytes, rect: Rect, radii: CornerRadii, page_h: f64, max_segs: u64 = 8u64) -> () {
     let x = rect.x
     let y_bot = page_h - rect.y - rect.h
@@ -1982,6 +2003,7 @@ priv struct PdfStreamState {
     ty_m: i64
 }
 
+@inline(never)
 priv fn PdfStreamState.unknown() -> PdfStreamState {
     PdfStreamState {
         glyph_paint: std.bytes.Bytes.new()
@@ -1999,6 +2021,7 @@ priv fn PdfStreamState.unknown() -> PdfStreamState {
     }
 }
 
+@inline(never)
 priv fn end_text_if_open(mut st: PdfStreamState, mut s: std.bytes.Bytes) -> () {
     if st.in_text {
         b_str(mut s, "ET\n")
@@ -2021,6 +2044,7 @@ priv fn f64_to_10k(v: f64) -> i64 {
     f64_max(-MAX_POS_10K, f64_min(sf, MAX_POS_10K)).to_i64()
 }
 
+@inline(never)
 priv fn push_num_10k(mut b: std.bytes.Bytes, m: i64) -> () {
     if m == 0i64 {
         b_byte(mut b, 48u8)
@@ -2184,6 +2208,7 @@ priv fn clamp_scaled_radii(
     (tl_x * sc * sx, tl_y * sc * sy, tr_x * sc * sx, tr_y * sc * sy, br_x * sc * sx, br_y * sc * sy, bl_x * sc * sx, bl_y * sc * sy)
 }
 
+@inline(never)
 priv fn blur_1d_box_pass(src: [f64], mut dst: Vec<f64>, len: u64, left: i64, right: i64) -> () {
     let win_f = (left + right + 1).to_f64()
     let inv = 1.0 / win_f
@@ -3129,6 +3154,7 @@ priv fn emit_text_decoration(
     b_str(mut s, "Q\n")
 }
 
+@inline(never)
 priv fn push_border_dash(mut s: std.bytes.Bytes, style: BorderStyle, width: f64) -> () {
     let w = if width > 0.5 { width } else { 0.5 }
     match style {
@@ -3154,6 +3180,7 @@ priv fn push_border_dash(mut s: std.bytes.Bytes, style: BorderStyle, width: f64)
     }
 }
 
+@inline(never)
 priv fn push_path_ops(mut s: std.bytes.Bytes, ops: [PathOp], page_h: f64) -> () {
     for i in 0..ops.len() {
         match ops[i] {
@@ -3169,7 +3196,8 @@ priv fn push_path_ops(mut s: std.bytes.Bytes, ops: [PathOp], page_h: f64) -> () 
     }
 }
 
-priv fn compute_path_bbox(ops: [PathOp]) -> Rect {
+@inline(never)
+pub fn compute_path_bbox(ops: [PathOp]) -> Rect {
     if ops.is_empty() {
         return Rect.zero()
     }
@@ -5363,6 +5391,7 @@ pub struct PageStreamEncoder {
     tt_end_id: u32
 }
 
+@inline(never)
 pub fn PageStreamEncoder.new() -> PageStreamEncoder {
     PageStreamEncoder {
         deflate: DeflateScratch.new()
@@ -5386,6 +5415,7 @@ priv fn count_tt_end_id(fonts_reg: FontRegistry) -> u32 {
     tt_end
 }
 
+@inline(never)
 pub fn PageStreamEncoder.begin_page(mut enc: PageStreamEncoder, fonts_reg: FontRegistry) -> () {
     enc.tt_end_id = count_tt_end_id(fonts_reg)
     enc.tr.in_figure = false
@@ -5652,6 +5682,7 @@ pub fn PageStreamEncoder.finish_into_sw(
     }
 }
 
+@inline(never)
 priv fn finish_page_impl(
     mut enc: PageStreamEncoder,
     width: f64,
@@ -6310,7 +6341,7 @@ priv fn is_safe_pdf_link_uri(url: str) -> bool {
     let started = false
     let first_slash = false
     let has_colon = for i in 0..url.len() {
-        let ch = url.byte(i)
+        let ch = str_byte(url, i)
         // Per WHATWG URL parsing, ignore leading whitespace/controls and strip ASCII tab/CR/LF inside the scheme.
         if !started && ch <= 32u8 {
             continue
@@ -6351,7 +6382,7 @@ priv fn is_safe_pdf_link_uri(url: str) -> bool {
         return true
     }
     let s = std.text.from_utf8_lossy(scheme.view_of())
-    s == "http" || s == "https" || s == "mailto" || s == "tel" || s == "ftp"
+    packed_str_has(";http;https;mailto;tel;ftp;", s)
 }
 
 priv fn emit_page_links(
@@ -6544,6 +6575,7 @@ pub struct StreamingPdfWriter {
     priv resources_emitted: bool
 }
 
+@inline(never)
 pub fn StreamingPdfWriter.new(compress: bool) -> StreamingPdfWriter {
     let out = std.bytes.Bytes.with_capacity(65536u64)
     b_str(mut out, "%PDF-1.7\n%")
@@ -7188,6 +7220,7 @@ pub fn write_pdf_compressed(
     )?
 }
 
+@inline(never)
 priv fn write_pdf_with_tags(
     move tags: TagTree,
     move std_cfg: PdfStandardConfig,

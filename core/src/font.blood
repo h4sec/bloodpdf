@@ -28,6 +28,7 @@ pub fn std14_name(font: Standard14Font) -> str {
     }
 }
 
+@inline(never)
 pub fn std14_by_id(id: u32) -> Standard14Font {
     match id {
         1 => Standard14Font.HelveticaBold, 2 => Standard14Font.HelveticaOblique
@@ -346,6 +347,8 @@ pub struct ParsedTrueType {
     pub gsub_length: u32
     pub gdef_offset: u32
     pub gdef_length: u32
+    pub gpos_offset: u32 = 0u32
+    pub gpos_length: u32 = 0u32
     pub cmap_fmt4: Vec<CmapFmt4Segment>
     pub cmap_fmt12: Vec<CmapFmt12Group>
     pub cmap_fmt0: Vec<u8>
@@ -536,10 +539,10 @@ priv fn font_parse_name_table(b: [u8], rec: TtfTableRecord) -> (str, str) {
             } else {
                 ""
             }
-            if !decoded.is_empty() {
-                if name_id == 1 && (family.is_empty() || pid == 3) {
+            if !str_empty(decoded) {
+                if name_id == 1 && (str_empty(family) || pid == 3) {
                     family = decoded
-                } else if name_id == 6 && (ps.is_empty() || pid == 3) {
+                } else if name_id == 6 && (str_empty(ps) || pid == 3) {
                     ps = decoded
                 }
             }
@@ -1015,6 +1018,9 @@ priv fn font_parse_gpos_kern_refs(b: [u8], rec: TtfTableRecord, num_glyphs: u64)
             let cov_off = so + font_u16_be(b, so + 2).to_u64()
             let vf1 = font_u16_be(b, so + 4)
             let vf2 = font_u16_be(b, so + 6)
+            if (vf1 & 0x03u16) != 0u16 || vf2 != 0u16 {
+                continue
+            }
             let sz1 = gpos_value_record_size(vf1)
             let sz2 = gpos_value_record_size(vf2)
             let .Some(xadv1_off) = gpos_x_advance_offset(vf1) else {
@@ -1437,7 +1443,6 @@ priv fn font_collect_ot_lookups(b: [u8], fl_off: u64, end: u64, total_lookups: u
             continue
         }
         let su8 = slot.to_u8()
-        let bit: u8 = if su8 < 8u8 { 1u8 << su8 } else { 0x80u8 }
         for j in 0..lc {
             steps += 1u64
             if steps > max_steps {
@@ -1448,8 +1453,8 @@ priv fn font_collect_ot_lookups(b: [u8], fl_off: u64, end: u64, total_lookups: u
             if lidx >= total_lookups {
                 continue
             }
-            if (seen[lidx] & bit) == 0u8 {
-                seen[lidx] = seen[lidx] | bit
+            if seen[lidx] == 0u8 {
+                seen[lidx] = 1u8
                 out.push((lidx_u16, su8))
             }
         }
@@ -1912,6 +1917,7 @@ priv fn parse_truetype_owned_bounded(move bytes: Vec<u8>, max_bytes: u64) -> Par
         font_parse_kern_refs(b, kern_rec)
     } else { [] }
     let gpos_opt = font_find_table(tv, font_tag(71, 80, 79, 83))
+    let (gpos_offset, gpos_length): (u32, u32) = if gpos_opt is .Some(gr) { (gr.offset, gr.length) } else { (0u32, 0u32) }
     let (gpos_subtables, gpos_kern_mask): (Vec<GposSubtableRef>, Vec<u64>) = if gpos_opt is .Some(gr) {
         font_parse_gpos_kern_refs(b, gr, ng)
     } else { ([], []) }
@@ -1980,6 +1986,8 @@ priv fn parse_truetype_owned_bounded(move bytes: Vec<u8>, max_bytes: u64) -> Par
         gsub_length
         gdef_offset
         gdef_length
+        gpos_offset
+        gpos_length
         cmap_fmt4
         cmap_fmt12
         cmap_fmt0
@@ -2210,11 +2218,11 @@ priv fn font_init_ot_caches(mut ttf: ParsedTrueType) {
                         }
                     }
                 }
-                subs.push((eff.to_u32() << 24) | (fmt.to_u32() << 16) | lflag.to_u32())
-                subs.push((mn.to_u32() << 16) | mx.to_u32())
-                subs.push(so.to_u32())
-                subs.push(cov_off.to_u32())
-                subs.push(mfs.to_u32())
+                vpush_u32(mut subs, (eff.to_u32() << 24) | (fmt.to_u32() << 16) | lflag.to_u32())
+                vpush_u32(mut subs, (mn.to_u32() << 16) | mx.to_u32())
+                vpush_u32(mut subs, so.to_u32())
+                vpush_u32(mut subs, cov_off.to_u32())
+                vpush_u32(mut subs, mfs.to_u32())
             }
         }
         let s_end = subs.len() / 5
@@ -2561,6 +2569,7 @@ priv fn ttf_glyph_offset(ttf: ParsedTrueType, gid: u64) -> u32 {
     }
 }
 
+@inline(never)
 @overflow(wrap)
 pub fn ttf_cmap_lookup(ttf: ParsedTrueType, cp: u32) -> u16 {
     if cp < 128u32 && !ttf.ascii_gid.is_empty() {
@@ -2725,6 +2734,7 @@ priv fn subpixel_advance_pt(ttf: ParsedTrueType, gid: u16, em: f64) -> f64 {
 
 // Blink FontCacheKey quantizes TrueType font sizes in CSS px to 0.01px:
 // floor(font_size_pt * (96/72) * 100) / 100 * 0.75
+@inline(never)
 priv fn font_blink_effective_size(font_size: f64) -> f64 {
     if font_size <= 0.0 {
         return font_size
@@ -2984,8 +2994,8 @@ priv fn font_build_subset_cmap(entries: [GlyphUnicodeEntry]) -> Vec<u8> {
 
 // Build minimal valid 'name' table (Platform 3, Encoding 1, English US)
 priv fn font_build_minimal_name(family: str, ps_name: str) -> Vec<u8> {
-    let fam = if !family.is_empty() { family.clone() } else { "BloodPDF" }
-    let ps = if !ps_name.is_empty() { ps_name.clone() } else { "BloodPDF-Subset" }
+    let fam = if !str_empty(family) { family.clone() } else { "BloodPDF" }
+    let ps = if !str_empty(ps_name) { ps_name.clone() } else { "BloodPDF-Subset" }
     let sub = "Regular"
 
     let strings = std.bytes.Bytes.new()
@@ -3345,7 +3355,7 @@ priv fn build_to_unicode_cmap_with_seqs(entries: [GlyphUnicodeEntry], seqs: [str
                 if si < seqs.len() {
                     let seq = seqs[si]
                     let sp: u64 = 0
-                    while sp < seq.len() {
+                    while sp < str_len(seq) {
                         let (c, nxt) = font_next_utf8_cp(seq, sp)
                         sp = nxt
                         if c > 0xFFFFu32 {
@@ -3511,7 +3521,7 @@ pub fn FontRegistry.collect_variable_font_warnings(reg: FontRegistry, mut warnin
             continue
         }
         seen.push(e.family_lower.clone())
-        let label = if !e.family_orig.is_empty() { e.family_orig } else { e.ttf.family_name }
+        let label = if !str_empty(e.family_orig) { e.family_orig } else { e.ttf.family_name }
         warnings.push("variable font '${label}' (fvar) is not instanced; using default instance (provide static weight files for accurate weights)")
     }
 }
@@ -3525,7 +3535,7 @@ pub fn FontRegistry.collect_unshaped_script_warnings(reg: FontRegistry, mut warn
 }
 
 priv fn font_lower_ascii(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let out = std.bytes.Bytes.with_capacity(str_len(s))
     for i in 0..s.len() {
         let b = s.byte(i)
         if b >= 65 && b <= 90 {
@@ -3539,9 +3549,9 @@ priv fn font_lower_ascii(s: str) -> str {
 
 priv fn font_clean_family_name(raw: str) -> str {
     let t = raw.trim()
-    if t.len() >= 2 {
+    if str_len(t) >= 2 {
         let first = t.byte(0)
-        let last = t.byte(t.len() - 1)
+        let last = t.byte(str_len(t) - 1)
         if (first == 34 && last == 34) || (first == 39 && last == 39) {
             return font_lower_ascii(t[1..t.len() - 1].trim())
         }
@@ -3550,7 +3560,7 @@ priv fn font_clean_family_name(raw: str) -> str {
 }
 
 priv fn font_sanitize_ps_name(raw: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let out = std.bytes.Bytes.with_capacity(str_len(raw))
     for i in 0..raw.len() {
         let b = raw.byte(i)
         if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
@@ -3560,7 +3570,7 @@ priv fn font_sanitize_ps_name(raw: str) -> str {
         }
     }
     let s = out.into_str_lossy()
-    if s.is_empty() { "BloodPDF-Font" } else { s }
+    if str_empty(s) { "BloodPDF-Font" } else { s }
 }
 
 @overflow(wrap)
@@ -3577,7 +3587,7 @@ priv fn font_subset_tag(id: u32, count: u64) -> str {
 
 priv fn font_contains_any(hay: str, tbl: str) -> bool {
     let i: u64 = 1
-    let n = tbl.len()
+    let n = str_len(tbl)
     while i < n {
         let s = i
         while i < n && tbl.byte(i) != 59u8 { i += 1 }
@@ -3599,6 +3609,7 @@ priv fn font_is_serif_name(lower: str) -> bool {
         || font_contains_any(lower, ";times;georgia;garamond;palatino;cambria;")
 }
 
+@inline(never)
 pub fn FontRegistry.new() -> FontRegistry {
     FontRegistry {
         std14_used: Vec.filled<bool>(14, false)
@@ -3622,10 +3633,10 @@ priv fn font_register_ttf_internal(mut reg: FontRegistry, move input: FontInput,
         fail PdfError { message: "font registry total byte budget exceeded (max 128 MiB)" }
     }
     let id = 14u32 + reg.ttfs.len().to_u32()
-    let fam_was_empty = input.family.trim().is_empty()
+    let fam_was_empty = str_empty(input.family.trim())
     let fam_orig = if !fam_was_empty {
         input.family.trim()
-    } else if !parsed.family_name.is_empty() {
+    } else if !str_empty(parsed.family_name) {
         parsed.family_name.clone()
     } else {
         "sans-serif"
@@ -3766,7 +3777,7 @@ pub fn FontRegistry.register_font_faces(mut reg: FontRegistry, faces: Vec<FontFa
         }
         let raw_bytes: Vec<u8> = if !face.src_bytes.is_empty() {
             face.src_bytes.clone()
-        } else if !face.src_data_uri.is_empty() {
+        } else if !str_empty(face.src_data_uri) {
             try {
                 decode_font_data_uri(face.src_data_uri)?
             } catch {
@@ -3834,7 +3845,7 @@ priv fn font_weight_diff(a: u16, b: u16) -> u32 {
 
 priv fn font_clean_bounds(raw: str) -> (u64, u64) {
     let s: u64 = 0
-    let e: u64 = raw.len()
+    let e: u64 = str_len(raw)
     while s < e && raw.byte(s) <= 32u8 { s += 1 }
     while e > s && raw.byte(e - 1) <= 32u8 { e -= 1 }
     if e - s >= 2 {
@@ -3852,7 +3863,7 @@ priv fn font_clean_bounds(raw: str) -> (u64, u64) {
 
 priv fn font_slice_eq_lower(raw: str, s: u64, e: u64, lower_target: str) -> bool {
     let n = e - s
-    if n != lower_target.len() {
+    if n != str_len(lower_target) {
         return false
     }
     for i in 0..n {
@@ -3974,16 +3985,17 @@ pub fn FontRegistry.synthetic_oblique_tan(reg: FontRegistry, font_id: u32, want_
 }
 
 priv fn font_resolve_std14(family_lower: str, weight: u16, style: FontStyle) -> u32 {
-    if family_lower == "symbol" { return 12 }
-    if family_lower == "zapfdingbats" { return 13 }
-    let base: u32 = if family_lower == "monospace" || font_is_mono_name(family_lower) { 8u32 }
-        else if family_lower == "serif" || font_is_serif_name(family_lower) { 4u32 }
+    if str_eq(family_lower, "symbol") { return 12 }
+    if str_eq(family_lower, "zapfdingbats") { return 13 }
+    let base: u32 = if str_eq(family_lower, "monospace") || font_is_mono_name(family_lower) { 8u32 }
+        else if str_eq(family_lower, "serif") || font_is_serif_name(family_lower) { 4u32 }
         else { 0u32 }
     let bold: u32 = if weight >= 600 { 1u32 } else { 0u32 }
     let italic: u32 = if style == FontStyle.Italic || style == FontStyle.Oblique { 2u32 } else { 0u32 }
     base + bold + italic
 }
 
+@inline(never)
 pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, style: FontStyle, stretch: f64 = 100.0) -> u32 {
     let tv = reg.ttfs.view_of()
     let no_std14 = reg.forbid_std14 && !tv.is_empty()
@@ -4024,7 +4036,7 @@ pub fn FontRegistry.resolve(reg: FontRegistry, families: Vec<str>, weight: u16, 
         let fam = font_clean_family_name(raw)
         if packed_str_has(";helvetica;times;times-roman;times new roman;courier;courier new;symbol;zapfdingbats;", fam) {
             let fb_gk: u8 = if font_is_mono_name(fam) { 1u8 }
-                else if !font_is_serif_name(fam) && fam != "symbol" && fam != "zapfdingbats" { 3u8 }
+                else if !font_is_serif_name(fam) && !str_eq(fam, "symbol") && !str_eq(fam, "zapfdingbats") { 3u8 }
                 else { 0u8 }
             if fb_gk != 0u8 {
                 if font_find_best_ttf_slice(tv, "", 0, 0, fb_gk, weight, style, 0u32, stretch) is .Some(id) {
@@ -4155,7 +4167,7 @@ pub fn font_metric_ratios(ch: FontChFaces, families: [str], weight: u16, style: 
         let fam = font_clean_family_name(raw)
         if packed_str_has(";helvetica;times;times-roman;times new roman;courier;courier new;symbol;zapfdingbats;", fam) {
             let fb_gk: u8 = if font_is_mono_name(fam) { 1u8 }
-                else if !font_is_serif_name(fam) && fam != "symbol" && fam != "zapfdingbats" { 3u8 }
+                else if !font_is_serif_name(fam) && !str_eq(fam, "symbol") && !str_eq(fam, "zapfdingbats") { 3u8 }
                 else { 0u8 }
             if fb_gk != 0u8 {
                 if font_metric_best(faces, "", 0, 0, fb_gk, weight, style, stretch) is .Some(r) { return .Some(r) }
@@ -4190,7 +4202,7 @@ pub fn FontRegistry.has_glyph(reg: FontRegistry, font_id: u32, cp: u32) -> bool 
 }
 
 pub fn FontRegistry.text_all_in_font(reg: FontRegistry, font_id: u32, text: str) -> bool {
-    let n = text.len()
+    let n = str_len(text)
     let pos: u64 = 0
     if font_id >= 14 {
         let idx = (font_id - 14).to_u64()
@@ -4236,6 +4248,7 @@ pub fn FontRegistry.text_all_in_font(reg: FontRegistry, font_id: u32, text: str)
     true
 }
 
+@inline(never)
 pub fn FontRegistry.resolve_for_codepoint_with_primary(
     reg: FontRegistry,
     primary: u32,
@@ -4325,10 +4338,11 @@ priv fn font_round_metric_px(fs_px: f64, metric_units: f64, upem: f64) -> f64 {
     if metric_units < 0.0 {
         return -font_round_metric_px(fs_px, -metric_units, upem)
     }
-    let fixed = std.f64.floor((metric_units * 65536.0) / upem) / 65536.0
+    let fixed = std.f64.floor((metric_units * 65536.0) / upem + 0.5) / 65536.0
     std.f64.floor(fs_px * fixed + 0.5)
 }
 
+@inline(never)
 pub fn FontRegistry.ascent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
     if reg.is_truetype(font_id) {
@@ -4339,6 +4353,7 @@ pub fn FontRegistry.ascent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -
     (m.ascent.to_f64() / 1000.0) * font_size
 }
 
+@inline(never)
 pub fn FontRegistry.descent_pt(reg: FontRegistry, font_id: u32, font_size: f64) -> f64 {
     let m = reg.metrics(font_id)
     if reg.is_truetype(font_id) {
@@ -4508,8 +4523,9 @@ priv fn font_liga3_to_unicode_cp(cp1: u32, cp2: u32, cp3: u32) -> u32 {
 }
 
 // Zero-alloc inline UTF-8 codepoint decoder for str byte slices
+@inline(never)
 priv fn font_next_utf8_cp(s: str, pos: u64) -> (u32, u64) {
-    let n = s.len()
+    let n = str_len(s)
     let b0 = s.byte(pos)
     if b0 < 0x80 {
         return (b0.to_u32(), pos + 1)
@@ -4566,7 +4582,7 @@ pub fn font_needs_complex_shaping(text: str) -> bool {
         return false
     }
     let pos: u64 = 0
-    let n = text.len()
+    let n = str_len(text)
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
         if text_is_rtl_cp(cp) || text_is_combining_mark(cp)
@@ -4593,7 +4609,7 @@ pub fn font_needs_actual_text(text: str) -> bool {
     } else { false }
     if !has_e0 { return false }
     let pos: u64 = 0
-    let n = text.len()
+    let n = str_len(text)
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
         if (cp >= 0x0900 && cp <= 0x0DFF)       // All 9 Indic scripts + Sinhala
@@ -4691,11 +4707,7 @@ priv fn ot_gdef_mark_set_has(ttf: ParsedTrueType, b: [u8], gdef_end: u64, set_id
 
 priv fn ot_skip_item(ttf: ParsedTrueType, b: [u8], gdef_off: u64, gdef_end: u64, lflag: u16, mfs: u16, it: ShapedGlyphItem) -> bool {
     if it.orig_gid == 0xFFFFu16 { return true }
-    if lflag == 0u16 { return false }
-    if lflag == 0x0008u16 { return it.is_mark }
-    if lflag == 0x0010u16 {
-        return it.is_mark && !ot_gdef_mark_set_has(ttf, b, gdef_end, mfs, it.orig_gid)
-    }
+    if (lflag & 0xFF1Eu16) == 0u16 { return false }
     let gcls = ot_ttf_gdef_class(ttf, b, gdef_off, gdef_end, it.orig_gid)
     let is_mk = if gdef_off != 0 { gcls == 3u16 } else { it.is_mark }
     if (lflag & 0x0002u16) != 0 && gcls == 1u16 { return true }
@@ -4703,6 +4715,14 @@ priv fn ot_skip_item(ttf: ParsedTrueType, b: [u8], gdef_off: u64, gdef_end: u64,
     if (lflag & 0x0008u16) != 0 && is_mk { return true }
     if (lflag & 0x0010u16) != 0 && is_mk && !ot_gdef_mark_set_has(ttf, b, gdef_end, mfs, it.orig_gid) {
         return true
+    }
+    let mat = lflag >> 8
+    if mat != 0u16 && is_mk {
+        let mac: u16 = if gdef_off != 0 && gdef_off + 12 <= gdef_end && gdef_end <= b.len() {
+            let rel = font_u16_be(b, gdef_off + 10).to_u64()
+            if rel != 0 { ot_class_def(b, gdef_off + rel, gdef_end, it.orig_gid) } else { 0u16 }
+        } else { 0u16 }
+        if mac != mat { return true }
     }
     false
 }
@@ -4758,6 +4778,7 @@ priv fn ot_collect_script_feat_lookups(
     gsub_end: u64,
     script_tag: u32,
     feat_tags: [u32],
+    lang_tag: u32 = 0u32,
 ) -> Vec<u16> {
     let out: Vec<u16> = []
     if gsub_off == 0 || gsub_off + 10 > gsub_end || gsub_end > b.len() { return out }
@@ -4783,14 +4804,31 @@ priv fn ot_collect_script_feat_lookups(
     if fl + 2 + fcnt * 6 > gsub_end { return out }
 
     let feat_idxs: Vec<u16> = []
-    if chosen_so != 0 && chosen_so + 2 <= gsub_end {
-        let dls_rel = font_u16_be(b, chosen_so).to_u64()
-        if dls_rel != 0 && chosen_so + dls_rel + 6 <= gsub_end {
-            let dls = chosen_so + dls_rel
-            let nfi = font_u16_be(b, dls + 4).to_u64()
-            if dls + 6 + nfi * 2 <= gsub_end {
+    if chosen_so != 0 && chosen_so + 4 <= gsub_end {
+        let ls_off: u64 = 0
+        if lang_tag != 0u32 {
+            let lcnt = font_u16_be(b, chosen_so + 2).to_u64()
+            if chosen_so + 4 + lcnt * 6 <= gsub_end {
+                for i in 0..lcnt {
+                    let ro = chosen_so + 4 + i * 6
+                    if font_u32_be(b, ro) == lang_tag {
+                        ls_off = chosen_so + font_u16_be(b, ro + 4).to_u64()
+                        break
+                    }
+                }
+            }
+        }
+        if ls_off == 0 {
+            let dls_rel = font_u16_be(b, chosen_so).to_u64()
+            if dls_rel != 0 { ls_off = chosen_so + dls_rel }
+        }
+        if ls_off != 0 && ls_off + 6 <= gsub_end {
+            let req_fi = font_u16_be(b, ls_off + 2)
+            if req_fi != 0xFFFFu16 { feat_idxs.push(req_fi) }
+            let nfi = font_u16_be(b, ls_off + 4).to_u64()
+            if ls_off + 6 + nfi * 2 <= gsub_end {
                 for i in 0..nfi {
-                    feat_idxs.push(font_u16_be(b, dls + 6 + i * 2))
+                    feat_idxs.push(font_u16_be(b, ls_off + 6 + i * 2))
                 }
             }
         }
@@ -4830,6 +4868,83 @@ priv fn ot_collect_script_feat_lookups(
         out.truncate(w)
     }
     out
+}
+
+@inline(never)
+pub fn font_ot_lang_code(lang: str) -> u8 {
+    if str_len(lang) < 2u64 { return 0u8 }
+    let t = std.text.ascii_lower_str(lang.trim())
+    let tn = str_len(t)
+    if tn < 2u64 { return 0u8 }
+    let b0 = t.byte(0u64)
+    let b1 = t.byte(1u64)
+    if b0 == 106u8 && b1 == 97u8 && (tn == 2u64 || t.byte(2u64) == 45u8 || t.byte(2u64) == 95u8) { return 3u8 } // ja -> JAN
+    if b0 == 107u8 && b1 == 111u8 && (tn == 2u64 || t.byte(2u64) == 45u8 || t.byte(2u64) == 95u8) { return 4u8 } // ko -> KOR
+    if b0 == 122u8 && b1 == 104u8 && tn >= 5u64 && (t.byte(2u64) == 45u8 || t.byte(2u64) == 95u8) {
+        let s: view str = t[3u64..tn]
+        if s.starts_with("hant") || s.starts_with("tw") || s.starts_with("hk") || s.starts_with("mo") { return 1u8 } // ZHT
+        if s.starts_with("hans") || s.starts_with("cn") || s.starts_with("sg") { return 2u8 } // ZHS
+    }
+    0u8
+}
+
+@inline(never)
+pub fn font_ot_lang_tag_from_code(code: u8) -> u32 {
+    if code == 1u8 { 0x5A485420u32 }      // 'ZHT '
+    else if code == 2u8 { 0x5A485320u32 } // 'ZHS '
+    else if code == 3u8 { 0x4A414E20u32 } // 'JAN '
+    else if code == 4u8 { 0x4B4F5220u32 } // 'KOR '
+    else { 0u32 }
+}
+
+@inline(never)
+pub fn font_ot_lang_tag(lang: str) -> u32 {
+    font_ot_lang_tag_from_code(font_ot_lang_code(lang))
+}
+
+@inline(never)
+priv fn ttf_cjk_locl_lookups(ttf: ParsedTrueType, lang_tag: u32) -> Vec<u16> {
+    if lang_tag == 0u32 || ttf.gsub_offset == 0u32 { return [] }
+    let b = ttf.raw_bytes.view_of()
+    let go = ttf.gsub_offset.to_u64()
+    ot_collect_script_feat_lookups(b, go, go + ttf.gsub_length.to_u64(), 0x68616E69u32, [0x6C6F636Cu32], lang_tag)
+}
+
+@inline(never)
+priv fn ttf_apply_single_subst_lookups(ttf: ParsedTrueType, lookups: [u16], gid: u16) -> u16 {
+    let b = ttf.raw_bytes.view_of()
+    let gsub_end = ttf.gsub_offset.to_u64() + ttf.gsub_length.to_u64()
+    let cur = gid
+    for ki in 0..lookups.len() {
+        let li = lookups[ki].to_u64()
+        if li >= ttf.gsub_lspan.len() { continue }
+        let sp = ttf.gsub_lspan[li]
+        let s0 = (sp >> 16).to_u64()
+        let s1 = (sp & 0xFFFFu32).to_u64()
+        for si in s0..s1 {
+            let sb = si * 5
+            let bnd = ttf.gsub_subs[sb + 1]
+            if cur < (bnd >> 16).to_u16() || cur > (bnd & 0xFFFFu32).to_u16() { continue }
+            let w0 = ttf.gsub_subs[sb]
+            if (w0 >> 24).to_u8() != 1u8 { continue }
+            let fmt = ((w0 >> 16) & 0xFFu32).to_u8()
+            let so = ttf.gsub_subs[sb + 2].to_u64()
+            let cov = ttf.gsub_subs[sb + 3].to_u64()
+            if gpos_raw_coverage_index(b, cov, gsub_end, cur) is .Some(ci) {
+                if fmt == 1u8 {
+                    cur = ((cur.to_i32() + font_i16_be(b, so + 4).to_i32()) & 0xFFFF).to_u16()
+                    break
+                } else if fmt == 2u8 {
+                    let gcnt = font_u16_be(b, so + 4).to_u64()
+                    if ci.to_u64() < gcnt && so + 6 + (ci.to_u64() + 1) * 2 <= gsub_end {
+                        cur = font_u16_be(b, so + 6 + ci.to_u64() * 2)
+                        break
+                    }
+                }
+            }
+        }
+    }
+    cur
 }
 
 priv const OT_GSUB_MAX_NESTED_RECS: u64 = 64
@@ -5362,6 +5477,7 @@ priv fn ot_run_lookups(
     true
 }
 
+@inline(never)
 priv fn ot_run_feats(
     ttf: ParsedTrueType,
     b: [u8],
@@ -5428,116 +5544,117 @@ priv const INDIC_V1_TAGS: [u32; 9] = [
 ]
 priv const INDIC_REPH_POS: [u8; 9] = [0u8, 1u8, 2u8, 0u8, 3u8, 4u8, 4u8, 4u8, 3u8]
 
+// Packed `(lo << 13) | ((hi - lo) << 3) | shaper` + parallel OpenType v1 script tag table.
+priv const OT_SCRIPT_RANGE: [u32; 59] = [
+    0x00B2037Au32, 0x00C007F9u32, 0x00E00279u32, 0x00EA0179u32, 0x00F001FFu32, 0x00F801F9u32,
+    0x010001F8u32, 0x010800F9u32, 0x010C0079u32, 0x010E0479u32, 0x01B003FFu32, 0x01C003FCu32,
+    0x01D003FCu32, 0x01E007FFu32, 0x020004FEu32, 0x02E000FFu32, 0x02E400FFu32, 0x02E800FFu32,
+    0x02EC00FFu32, 0x02F003FDu32, 0x03000579u32, 0x0320027Fu32, 0x032A017Fu32, 0x034000FFu32,
+    0x0344047Fu32, 0x036003FFu32, 0x037001FFu32, 0x037801FFu32, 0x0380027Fu32, 0x1500017Fu32,
+    0x150801F9u32, 0x151002FFu32, 0x1520017Fu32, 0x1526017Fu32, 0x153002FFu32, 0x153C00FEu32,
+    0x154002FFu32, 0x154C00FEu32, 0x155002FFu32, 0x155C08FFu32, 0x1F63A192u32, 0x1F6A1D79u32,
+    0x210800F8u32, 0x212000F8u32, 0x214002FFu32, 0x215801F9u32, 0x216001F8u32, 0x21800278u32,
+    0x21A001F9u32, 0x21E601F9u32, 0x220003FFu32, 0x2210027Fu32, 0x2220027Fu32, 0x223002FFu32,
+    0x226003FFu32, 0x228003FFu32, 0x22B003FFu32, 0x22C002FFu32, 0x3D2002F9u32,
+]
+priv const OT_SCRIPT_V1: [u32; 59] = [
+    0x68656272u32, 0x61726162u32, 0x73797263u32, 0x61726162u32, 0x74686161u32, 0x6E6B6F20u32,
+    0x73616D72u32, 0x6D616E64u32, 0x73797263u32, 0x61726162u32, 0x73696E68u32, 0x74686169u32,
+    0x6C616F20u32, 0x74696274u32, 0x6D796D72u32, 0x74676C67u32, 0x68616E6Fu32, 0x62756864u32,
+    0x74616762u32, 0x6B686D72u32, 0x6D6F6E67u32, 0x6C696D62u32, 0x74616C65u32, 0x62756769u32,
+    0x6C616E61u32, 0x62616C69u32, 0x73756E64u32, 0x6261746Bu32, 0x6C657063u32, 0x73796C6Fu32,
+    0x70686167u32, 0x73617572u32, 0x6B616C69u32, 0x726A6E67u32, 0x6A617661u32, 0x6D796D72u32,
+    0x6368616Du32, 0x6D796D72u32, 0x74617674u32, 0x6D746569u32, 0x68656272u32, 0x61726162u32,
+    0x61726D69u32, 0x70686E78u32, 0x6B686172u32, 0x6D616E69u32, 0x61767374u32, 0x6F726B68u32,
+    0x726F6867u32, 0x736F6764u32, 0x62726168u32, 0x6B746869u32, 0x63616B6Du32, 0x73687264u32,
+    0x6772616Eu32, 0x6E657761u32, 0x73696464u32, 0x6D6F6469u32, 0x61646C6Du32,
+]
+
 // Map any Unicode codepoint -> (ot_v2_tag, ot_v1_tag, shaper_kind) per HarfBuzz hb-ot-tag.cc + hb-ot-shaper.hh
+@inline(never)
 priv fn ot_script_info(cp: u32) -> (u32, u32, u8) {
     if cp < 0x0590u32 {
         return (0u32, 0x6C61746Eu32, SHAPER_DEFAULT)
     }
-    if cp <= 0x05FFu32 { return (0u32, 0x68656272u32, SHAPER_HEBREW) }      // hebr
-    if cp <= 0x06FFu32 { return (0u32, 0x61726162u32, SHAPER_ARABIC) }      // arab
-    if cp <= 0x074Fu32 { return (0u32, 0x73797263u32, SHAPER_ARABIC) }      // syrc
-    if cp <= 0x077Fu32 { return (0u32, 0x61726162u32, SHAPER_ARABIC) }      // arab sup
-    if cp <= 0x07BFu32 { return (0u32, 0x74686161u32, SHAPER_USE) }         // thaa
-    if cp <= 0x07FFu32 { return (0u32, 0x6E6B6F20u32, SHAPER_ARABIC) }      // nko
-    if cp <= 0x083Fu32 { return (0u32, 0x73616D72u32, SHAPER_DEFAULT) }     // samr
-    if cp <= 0x085Fu32 { return (0u32, 0x6D616E64u32, SHAPER_ARABIC) }      // mand
-    if cp <= 0x086Fu32 { return (0u32, 0x73797263u32, SHAPER_ARABIC) }      // syrc sup
-    if cp <= 0x08FFu32 { return (0u32, 0x61726162u32, SHAPER_ARABIC) }      // arab ext
-    if cp <= 0x0D7Fu32 {
+    if cp >= 0x0900u32 && cp <= 0x0D7Fu32 {
         let idx = ((cp - 0x0900u32) >> 7).to_u64()
         return (INDIC_V2_TAGS[idx], INDIC_V1_TAGS[idx], SHAPER_INDIC)
     }
-    if cp <= 0x0DFFu32 { return (0u32, 0x73696E68u32, SHAPER_USE) }         // sinh
-    if cp <= 0x0E7Fu32 { return (0u32, 0x74686169u32, SHAPER_THAI_LAO) }    // thai
-    if cp <= 0x0EFFu32 { return (0u32, 0x6C616F20u32, SHAPER_THAI_LAO) }    // lao
-    if cp <= 0x0FFFu32 { return (0u32, 0x74696274u32, SHAPER_USE) }         // tibt
-    if cp <= 0x109Fu32 { return (0x6D796D32u32, 0x6D796D72u32, SHAPER_MYANMAR) } // mym2/mymr
-    if cp >= 0x1700u32 && cp <= 0x177Fu32 {
-        let t = if cp <= 0x171Fu32 { 0x74676C67u32 } else if cp <= 0x173Fu32 { 0x68616E6Fu32 }
-            else if cp <= 0x175Fu32 { 0x62756864u32 } else { 0x74616762u32 }
-        return (0u32, t, SHAPER_USE)
+    let lo: u64 = 0u64
+    let hi: u64 = 59u64
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let e = OT_SCRIPT_RANGE[mid]
+        let s = e >> 13
+        if cp < s {
+            hi = mid
+        } else if cp > s + ((e >> 3) & 0x3FFu32) {
+            lo = mid + 1u64
+        } else {
+            let shp = (e & 7u32).to_u8()
+            let v2 = if shp == SHAPER_MYANMAR { 0x6D796D32u32 } else { 0u32 }
+            return (v2, OT_SCRIPT_V1[mid], shp)
+        }
     }
-    if cp >= 0x1780u32 && cp <= 0x17FFu32 { return (0u32, 0x6B686D72u32, SHAPER_KHMER) }  // khmr
-    if cp >= 0x1800u32 && cp <= 0x18AFu32 { return (0u32, 0x6D6F6E67u32, SHAPER_ARABIC) } // mong (LTR joining)
-    if cp >= 0x1900u32 && cp <= 0x194Fu32 { return (0u32, 0x6C696D62u32, SHAPER_USE) }    // limb
-    if cp >= 0x1950u32 && cp <= 0x197Fu32 { return (0u32, 0x74616C65u32, SHAPER_USE) }    // tale
-    if cp >= 0x1A00u32 && cp <= 0x1A1Fu32 { return (0u32, 0x62756769u32, SHAPER_USE) }    // bugi
-    if cp >= 0x1A20u32 && cp <= 0x1AAFu32 { return (0u32, 0x6C616E61u32, SHAPER_USE) }    // lana (Tai Tham)
-    if cp >= 0x1B00u32 && cp <= 0x1B7Fu32 { return (0u32, 0x62616C69u32, SHAPER_USE) }    // bali
-    if cp >= 0x1B80u32 && cp <= 0x1BBFu32 { return (0u32, 0x73756E64u32, SHAPER_USE) }    // sund
-    if cp >= 0x1BC0u32 && cp <= 0x1BFFu32 { return (0u32, 0x6261746Bu32, SHAPER_USE) }    // batk
-    if cp >= 0x1C00u32 && cp <= 0x1C4Fu32 { return (0u32, 0x6C657063u32, SHAPER_USE) }    // lepc
-    if cp >= 0xA800u32 && cp <= 0xA82Fu32 { return (0u32, 0x73796C6Fu32, SHAPER_USE) }    // sylo
-    if cp >= 0xA840u32 && cp <= 0xA87Fu32 { return (0u32, 0x70686167u32, SHAPER_ARABIC) } // phag
-    if cp >= 0xA880u32 && cp <= 0xA8DFu32 { return (0u32, 0x73617572u32, SHAPER_USE) }    // saur
-    if cp >= 0xA900u32 && cp <= 0xA92Fu32 { return (0u32, 0x6B616C69u32, SHAPER_USE) }    // kali
-    if cp >= 0xA930u32 && cp <= 0xA95Fu32 { return (0u32, 0x726A6E67u32, SHAPER_USE) }    // rjng
-    if cp >= 0xA980u32 && cp <= 0xA9DFu32 { return (0u32, 0x6A617661u32, SHAPER_USE) }    // java
-    if cp >= 0xA9E0u32 && cp <= 0xA9FFu32 { return (0x6D796D32u32, 0x6D796D72u32, SHAPER_MYANMAR) }
-    if cp >= 0xAA00u32 && cp <= 0xAA5Fu32 { return (0u32, 0x6368616Du32, SHAPER_USE) }    // cham
-    if cp >= 0xAA60u32 && cp <= 0xAA7Fu32 { return (0x6D796D32u32, 0x6D796D72u32, SHAPER_MYANMAR) }
-    if cp >= 0xAA80u32 && cp <= 0xAADFu32 { return (0u32, 0x74617674u32, SHAPER_USE) }    // tavt
-    if cp >= 0xAAE0u32 && cp <= 0xABFFu32 { return (0u32, 0x6D746569u32, SHAPER_USE) }    // mtei
-    if cp >= 0xFB1Du32 && cp <= 0xFB4Fu32 { return (0u32, 0x68656272u32, SHAPER_HEBREW) }
-    if cp >= 0xFB50u32 && cp <= 0xFEFFu32 { return (0u32, 0x61726162u32, SHAPER_ARABIC) }
-    if cp >= 0x10840u32 && cp <= 0x1085Fu32 { return (0u32, 0x61726D69u32, SHAPER_DEFAULT) } // armi
-    if cp >= 0x10900u32 && cp <= 0x1091Fu32 { return (0u32, 0x70686E78u32, SHAPER_DEFAULT) } // phnx
-    if cp >= 0x10A00u32 && cp <= 0x10A5Fu32 { return (0u32, 0x6B686172u32, SHAPER_USE) }     // khar
-    if cp >= 0x10AC0u32 && cp <= 0x10AFFu32 { return (0u32, 0x6D616E69u32, SHAPER_ARABIC) }  // mani
-    if cp >= 0x10B00u32 && cp <= 0x10B3Fu32 { return (0u32, 0x61767374u32, SHAPER_DEFAULT) } // avst
-    if cp >= 0x10C00u32 && cp <= 0x10C4Fu32 { return (0u32, 0x6F726B68u32, SHAPER_DEFAULT) } // orkh
-    if cp >= 0x10D00u32 && cp <= 0x10D3Fu32 { return (0u32, 0x726F6867u32, SHAPER_ARABIC) }  // rohg
-    if cp >= 0x10F30u32 && cp <= 0x10F6Fu32 { return (0u32, 0x736F6764u32, SHAPER_ARABIC) }  // sogd
-    if cp >= 0x11000u32 && cp <= 0x1107Fu32 { return (0u32, 0x62726168u32, SHAPER_USE) }     // brah
-    if cp >= 0x11080u32 && cp <= 0x110CFu32 { return (0u32, 0x6B746869u32, SHAPER_USE) }     // kthi
-    if cp >= 0x11100u32 && cp <= 0x1114Fu32 { return (0u32, 0x63616B6Du32, SHAPER_USE) }     // cakm
-    if cp >= 0x11180u32 && cp <= 0x111DFu32 { return (0u32, 0x73687264u32, SHAPER_USE) }     // shrd
-    if cp >= 0x11300u32 && cp <= 0x1137Fu32 { return (0u32, 0x6772616Eu32, SHAPER_USE) }     // gran
-    if cp >= 0x11400u32 && cp <= 0x1147Fu32 { return (0u32, 0x6E657761u32, SHAPER_USE) }     // newa
-    if cp >= 0x11580u32 && cp <= 0x115FFu32 { return (0u32, 0x73696464u32, SHAPER_USE) }     // sidd
-    if cp >= 0x11600u32 && cp <= 0x1165Fu32 { return (0u32, 0x6D6F6469u32, SHAPER_USE) }     // modi
-    if cp >= 0x11000u32 && cp <= 0x11FFFu32 { return (0u32, 0x44464C54u32, SHAPER_USE) }     // other SMP USE
-    if cp >= 0x1E900u32 && cp <= 0x1E95Fu32 { return (0u32, 0x61646C6Du32, SHAPER_ARABIC) }  // adlm
+    if cp >= 0x11000u32 && cp <= 0x11FFFu32 { return (0u32, 0x44464C54u32, SHAPER_USE) }
     (0u32, 0x44464C54u32, SHAPER_DEFAULT)
 }
 
-// Unified two-part split-matra decomposition (Unicode NFD + HarfBuzz Indic/Khmer/USE)
+// Sorted packed `(src << 12) | ((p1 - src + 32) << 6) | (p2 - src + 32)` two-part split-matra table.
+priv const OT_SPLIT_MATRA_TABLE: [u32; 42] = [
+    0x0094B4DCu32, 0x0094C49Cu32, 0x009CB713u32, 0x009CC6EBu32, 0x00B487EEu32, 0x00B4B713u32,
+    0x00B4C6EBu32, 0x00BCA714u32, 0x00BCB713u32, 0x00BCC6ABu32, 0x00C487AEu32, 0x00CC07F5u32,
+    0x00CC77EEu32, 0x00CC87AEu32, 0x00CCA718u32, 0x00CCB7EAu32, 0x00D4A714u32, 0x00D4B713u32,
+    0x00D4C6ABu32, 0x00DDA7D0u32, 0x00DDC753u32, 0x00DDD7CDu32, 0x00DDE6E1u32, 0x00F7379Fu32,
+    0x00F7571Fu32, 0x00F8141Fu32, 0x017BE8E0u32, 0x017BF8A0u32, 0x017C0860u32, 0x017C4760u32,
+    0x017C5720u32, 0x01B3B7DAu32, 0x01B3D7D8u32, 0x01B40795u32, 0x01B41794u32, 0x01B437D2u32,
+    0x1112E8D9u32, 0x1112F8D8u32, 0x1134B713u32, 0x1134C6EBu32, 0x115BA795u32, 0x115BB794u32,
+]
+
+@inline(never)
 priv fn ot_split_matra(cp: u32) -> (u32, u32) {
-    match cp {
-        // Devanagari (HarfBuzz abvs split for e/ai + anusvara ligature)
-        0x094Bu32 => (0x093Eu32, 0x0947u32), 0x094Cu32 => (0x093Eu32, 0x0948u32)
-        // Bengali
-        0x09CBu32 => (0x09C7u32, 0x09BEu32), 0x09CCu32 => (0x09C7u32, 0x09D7u32)
-        // Oriya
-        0x0B48u32 => (0x0B47u32, 0x0B56u32), 0x0B4Bu32 => (0x0B47u32, 0x0B3Eu32), 0x0B4Cu32 => (0x0B47u32, 0x0B57u32)
-        // Tamil
-        0x0BCAu32 => (0x0BC6u32, 0x0BBEu32), 0x0BCBu32 => (0x0BC7u32, 0x0BBEu32), 0x0BCCu32 => (0x0BC6u32, 0x0BD7u32)
-        // Telugu
-        0x0C48u32 => (0x0C46u32, 0x0C56u32)
-        // Kannada (0CCB recurses via 0CCA -> 0CC6 + 0CC2 + 0CD5)
-        0x0CC0u32 => (0x0CBFu32, 0x0CD5u32), 0x0CC7u32 => (0x0CC6u32, 0x0CD5u32)
-        0x0CC8u32 => (0x0CC6u32, 0x0CD6u32), 0x0CCAu32 => (0x0CC6u32, 0x0CC2u32), 0x0CCBu32 => (0x0CCAu32, 0x0CD5u32)
-        // Malayalam
-        0x0D4Au32 => (0x0D46u32, 0x0D3Eu32), 0x0D4Bu32 => (0x0D47u32, 0x0D3Eu32), 0x0D4Cu32 => (0x0D46u32, 0x0D57u32)
-        // Sinhala (0DDD recurses via 0DDC -> 0DD9 + 0DCF + 0DCA)
-        0x0DDAu32 => (0x0DD9u32, 0x0DCAu32), 0x0DDCu32 => (0x0DD9u32, 0x0DCFu32)
-        0x0DDDu32 => (0x0DDCu32, 0x0DCAu32), 0x0DDEu32 => (0x0DD9u32, 0x0DDFu32)
-        // Tibetan
-        0x0F73u32 => (0x0F71u32, 0x0F72u32), 0x0F75u32 => (0x0F71u32, 0x0F74u32), 0x0F81u32 => (0x0F71u32, 0x0F80u32)
-        // Khmer (HarfBuzz decompose_khmer: VPre 17C1 + self)
-        0x17BEu32 => (0x17C1u32, 0x17BEu32), 0x17BFu32 => (0x17C1u32, 0x17BFu32), 0x17C0u32 => (0x17C1u32, 0x17C0u32)
-        0x17C4u32 => (0x17C1u32, 0x17C4u32), 0x17C5u32 => (0x17C1u32, 0x17C5u32)
-        // Balinese
-        0x1B3Bu32 => (0x1B3Au32, 0x1B35u32), 0x1B3Du32 => (0x1B3Cu32, 0x1B35u32)
-        0x1B40u32 => (0x1B3Eu32, 0x1B35u32), 0x1B41u32 => (0x1B3Fu32, 0x1B35u32), 0x1B43u32 => (0x1B42u32, 0x1B35u32)
-        // Chakma, Grantha, Siddham
-        0x1112Eu32 => (0x11131u32, 0x11127u32), 0x1112Fu32 => (0x11132u32, 0x11127u32)
-        0x1134Bu32 => (0x11347u32, 0x1133Eu32), 0x1134Cu32 => (0x11347u32, 0x11357u32)
-        0x115BAu32 => (0x115B8u32, 0x115AFu32), 0x115BBu32 => (0x115B9u32, 0x115AFu32)
-        _ => (0u32, 0u32)
+    let lo: u64 = 0u64
+    let hi: u64 = 42u64
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let e = OT_SPLIT_MATRA_TABLE[mid]
+        let s = e >> 12
+        if cp < s {
+            hi = mid
+        } else if cp > s {
+            lo = mid + 1u64
+        } else {
+            let p1 = (s.to_i32() + ((e >> 6) & 63u32).to_i32() - 32i32).to_u32()
+            let p2 = (s.to_i32() + (e & 63u32).to_i32() - 32i32).to_u32()
+            return (p1, p2)
+        }
+    }
+    (0u32, 0u32)
+}
+
+@inline(never)
+priv fn ot_make_item(orig_gid: u16, cp: u32, is_mark: bool, smask: u32, src_base: u32) -> ShapedGlyphItem {
+    ShapedGlyphItem {
+        orig_gid
+        to_uni_cp: cp
+        is_mark
+        is_space: cp == 32u32
+        has_gpos: false
+        lig_comp_idx: 0u8
+        feat_mask: 0u8
+        x_off_1000: 0.0f32
+        y_off_1000: 0.0f32
+        src_mask: smask
+        src_base
     }
 }
 
+@inline(never)
+priv fn vpush_shaped(mut dst: Vec<ShapedGlyphItem>, item: ShapedGlyphItem) -> () {
+    dst.push(item)
+}
+
+@inline(never)
 priv fn ot_push_decomposed_item(
     ttf: ParsedTrueType,
     cp: u32,
@@ -5553,35 +5670,110 @@ priv fn ot_push_decomposed_item(
             let gb = ttf_cmap_lookup(ttf, p1b)
             let gc = ttf_cmap_lookup(ttf, p2)
             if ga != 0u16 && gb != 0u16 && gc != 0u16 {
-                cl.push(ShapedGlyphItem { orig_gid: ga, to_uni_cp: p1a, is_mark: text_is_combining_mark(p1a), is_space: false, has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0f32, y_off_1000: 0.0f32, src_mask: smask, src_base })
-                cl.push(ShapedGlyphItem { orig_gid: gb, to_uni_cp: p1b, is_mark: text_is_combining_mark(p1b), is_space: false, has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0f32, y_off_1000: 0.0f32, src_mask: 0u32, src_base })
-                cl.push(ShapedGlyphItem { orig_gid: gc, to_uni_cp: p2, is_mark: text_is_combining_mark(p2), is_space: false, has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0f32, y_off_1000: 0.0f32, src_mask: 0u32, src_base })
+                vpush_shaped(mut cl, ot_make_item(ga, p1a, text_is_combining_mark(p1a), smask, src_base))
+                vpush_shaped(mut cl, ot_make_item(gb, p1b, text_is_combining_mark(p1b), 0u32, src_base))
+                vpush_shaped(mut cl, ot_make_item(gc, p2, text_is_combining_mark(p2), 0u32, src_base))
                 return
             }
         } else {
             let g1 = ttf_cmap_lookup(ttf, p1)
             let g2 = ttf_cmap_lookup(ttf, p2)
             if g1 != 0u16 && g2 != 0u16 {
-                cl.push(ShapedGlyphItem { orig_gid: g1, to_uni_cp: p1, is_mark: text_is_combining_mark(p1), is_space: false, has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0f32, y_off_1000: 0.0f32, src_mask: smask, src_base })
-                cl.push(ShapedGlyphItem { orig_gid: g2, to_uni_cp: p2, is_mark: text_is_combining_mark(p2), is_space: false, has_gpos: false, lig_comp_idx: 0u8, feat_mask: 0u8, x_off_1000: 0.0f32, y_off_1000: 0.0f32, src_mask: 0u32, src_base })
+                vpush_shaped(mut cl, ot_make_item(g1, p1, text_is_combining_mark(p1), smask, src_base))
+                vpush_shaped(mut cl, ot_make_item(g2, p2, text_is_combining_mark(p2), 0u32, src_base))
                 return
             }
         }
     }
     let is_z = cp == 0x200Cu32 || cp == 0x200Du32
-    cl.push(ShapedGlyphItem {
-        orig_gid: ttf_cmap_lookup(ttf, cp)
-        to_uni_cp: cp
-        is_mark: !is_z && text_is_combining_mark(cp)
-        is_space: cp == 32u32
-        has_gpos: false
-        lig_comp_idx: 0u8
-        feat_mask: 0u8
-        x_off_1000: 0.0f32
-        y_off_1000: 0.0f32
-        src_mask: smask
-        src_base
-    })
+    vpush_shaped(mut cl, ot_make_item(ttf_cmap_lookup(ttf, cp), cp, !is_z && text_is_combining_mark(cp), smask, src_base))
+}
+
+@inline(never)
+priv fn ot_cluster_init(ttf: ParsedTrueType, cps: [u32], c_start: u64, c_end: u64) -> (Vec<ShapedGlyphItem>, bool) {
+    let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start + 2)
+    let track_src = c_end - c_start <= 32
+    for k in c_start..c_end {
+        let smask = if track_src { 1u32 << (k - c_start).to_u32() } else { 0u32 }
+        ot_push_decomposed_item(ttf, cps[k], smask, c_start.to_u32(), mut cl)
+    }
+    (move cl, track_src)
+}
+
+@inline(never)
+priv fn ot_cluster_finish(
+    ttf: ParsedTrueType,
+    b: [u8],
+    gdef_off: u64,
+    gdef_end: u64,
+    cps: [u32],
+    c_start: u64,
+    c_end: u64,
+    track_src: bool,
+    strip_ign: bool,
+    mut cl: Vec<ShapedGlyphItem>,
+    mut out: Vec<ShapedGlyphItem>,
+) {
+    if strip_ign {
+        let cw: u64 = 0
+        for cr in 0..cl.len() {
+            if !is_format_ignorable_cp(cl[cr].to_uni_cp) { cl[cw] = cl[cr]; cw += 1 }
+        }
+        cl.truncate(cw)
+    }
+    ot_sync_marks(ttf, b, gdef_off, gdef_end, mut cl)
+    let has_missing = for k in 0..cl.len() { if cl[k].orig_gid == 0u16 { break true } } else { false }
+    if track_src && !has_missing { font_deva_attribute_text(cps, c_start, c_end, mut cl) }
+    for k in 0..cl.len() { vpush_shaped(mut out, cl[k]) }
+}
+
+priv const OT_FEATS_LOCL_CCMP: [u32; 2] = [0x6C6F636Cu32, 0x63636D70u32]
+priv const OT_FEATS_PRE4: [u32; 4] = [0x6C6F636Cu32, 0x63636D70u32, 0x6E756B74u32, 0x616B686Eu32]
+priv const OT_FEATS_INDIC_PRES: [u32; 8] = [
+    0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x68616C6Eu32, 0x726C6967u32, 0x63616C74u32, 0x636C6967u32,
+]
+priv const OT_FEATS_KHMR_PRES: [u32; 6] = [
+    0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x636C6967u32, 0x63616C74u32,
+]
+priv const OT_FEATS_USE_MID: [u32; 7] = [
+    0x726B7266u32, 0x61627666u32, 0x626C7766u32, 0x68616C66u32, 0x70737466u32, 0x76617475u32, 0x636A6374u32,
+]
+priv const OT_FEATS_USE_PRES: [u32; 9] = [
+    0x61627673u32, 0x626C7773u32, 0x68616C6Eu32, 0x70726573u32, 0x70737473u32,
+    0x726C6967u32, 0x6C696761u32, 0x63616C74u32, 0x636C6967u32,
+]
+priv const OT_FEATS_JOIN_TAGS: [u32; 7] = [
+    0x69736F6Cu32, 0x66696E61u32, 0x66696E32u32, 0x66696E33u32, 0x6D656469u32, 0x6D656432u32, 0x696E6974u32,
+]
+priv const OT_FEATS_JOIN_MASKS: [u8; 7] = [1u8, 4u8, 6u8, 7u8, 3u8, 5u8, 2u8]
+
+@inline(never)
+priv fn ot_run_joining_feats(
+    ttf: ParsedTrueType,
+    b: [u8],
+    gsub_off: u64,
+    gsub_end: u64,
+    gdef_off: u64,
+    gdef_end: u64,
+    script_tag: u32,
+    allow_liga: bool,
+    mut items: Vec<ShapedGlyphItem>,
+) {
+    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, script_tag, OT_FEATS_LOCL_CCMP, 0u8, mut items)
+    for si in 0u64..7u64 {
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, script_tag, [OT_FEATS_JOIN_TAGS[si]], OT_FEATS_JOIN_MASKS[si], mut items)
+    }
+    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, script_tag, [0x726C6967u32, 0x72636C74u32, 0x63616C74u32], 0u8, mut items)
+    if allow_liga {
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, script_tag, [0x6C696761u32, 0x636C6967u32], 0u8, mut items)
+    }
+}
+
+priv fn ot_u32_has(arr: [u32], cp: u32) -> bool {
+    for i in 0..arr.len() {
+        if arr[i] == cp { return true }
+    }
+    false
 }
 
 priv fn indic_is_consonant(cp: u32, blk_base: u32) -> bool {
@@ -5604,17 +5796,25 @@ priv fn indic_is_matra_or_mark(cp: u32, blk_base: u32) -> bool {
         || (blk_base == 0x0A00u32 && (o == 0x70u32 || o == 0x71u32 || o == 0x75u32)) // Gurmukhi tippi/addak/yakash
 }
 
+priv const INDIC_PRE_MATRAS: [u32; 14] = [
+    0x093Fu32, 0x094Eu32, 0x09BFu32, 0x09C7u32, 0x09C8u32, 0x0A3Fu32, 0x0ABFu32,
+    0x0B47u32, 0x0BC6u32, 0x0BC7u32, 0x0BC8u32, 0x0D46u32, 0x0D47u32, 0x0D48u32,
+]
+
 priv fn indic_is_pre_matra(cp: u32) -> bool {
-    cp == 0x093Fu32 || cp == 0x094Eu32                                      // Deva
-        || cp == 0x09BFu32 || cp == 0x09C7u32 || cp == 0x09C8u32            // Beng
-        || cp == 0x0A3Fu32                                                  // Guru
-        || cp == 0x0ABFu32                                                  // Gujr
-        || cp == 0x0B47u32                                                  // Orya
-        || cp == 0x0BC6u32 || cp == 0x0BC7u32 || cp == 0x0BC8u32            // Taml
-        || cp == 0x0D46u32 || cp == 0x0D47u32 || cp == 0x0D48u32            // Mlym
+    ot_u32_has(INDIC_PRE_MATRAS, cp)
+}
+
+priv fn indic_first_cons_idx(cl: [ShapedGlyphItem], blk_base: u32) -> u64 {
+    let first_c: u64 = 0
+    while first_c < cl.len() && (cl[first_c].feat_mask == 9u8 || !indic_is_consonant(cl[first_c].to_uni_cp, blk_base)) {
+        first_c += 1
+    }
+    first_c
 }
 
 // Table-driven 9-script Indic syllable shaper (HarfBuzz hb-ot-shaper-indic.cc)
+@inline(never)
 priv fn font_shape_indic_cluster(
     ttf: ParsedTrueType,
     b: [u8],
@@ -5633,21 +5833,13 @@ priv fn font_shape_indic_cluster(
     let virama = blk_base + 0x4Du32
     let ra_cp = blk_base + 0x30u32
     let reph_pos = INDIC_REPH_POS[blk_idx]
-    let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start + 2)
-    let track_src = c_end - c_start <= 32
-    for k in c_start..c_end {
-        let smask = if track_src { 1u32 << (k - c_start).to_u32() } else { 0u32 }
-        ot_push_decomposed_item(ttf, cps[k], smask, c_start.to_u32(), mut cl)
-    }
+    let (cl, track_src) = ot_cluster_init(ttf, cps, c_start, c_end)
     if cl.is_empty() { return }
     let (stag, is_old_spec) = ot_resolve_script_tag(b, gsub_off, gsub_end, INDIC_V2_TAGS[blk_idx], INDIC_V1_TAGS[blk_idx])
-    let is_tamil_mlym = blk_idx == 5u64 || blk_idx == 8u64
 
     if gsub_off != 0 {
         // 1. Pre-processing: locl, ccmp, nukt, akhn
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-            0x6C6F636Cu32, 0x63636D70u32, 0x6E756B74u32, 0x616B686Eu32 // locl, ccmp, nukt, akhn
-        ], 0u8, mut cl)
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_PRE4, 0u8, mut cl)
 
         // 2. Reph (rphf): initial Ra + Virama (Telugu requires ZWJ; Malayalam uses U+0D4E logical repha)
         if blk_idx == 8u64 && cl[0].to_uni_cp == 0x0D4Eu32 && cl.len() >= 2 {
@@ -5670,11 +5862,7 @@ priv fn font_shape_indic_cluster(
 
         // Old-spec (v1) post-base virama swap (HarfBuzz: move first post-base virama after last consonant)
         if is_old_spec && blk_idx != 7u64 {
-            let first_c: u64 = 0
-            while first_c < cl.len() && (cl[first_c].feat_mask == 9u8 || !indic_is_consonant(cl[first_c].to_uni_cp, blk_base)) {
-                first_c += 1
-            }
-            let vi = first_c + 1
+            let vi = indic_first_cons_idx(cl.view_of(), blk_base) + 1
             while vi < cl.len() && cl[vi].to_uni_cp != virama { vi += 1 }
             if vi < cl.len() {
                 let lc = cl.len() - 1
@@ -5699,11 +5887,7 @@ priv fn font_shape_indic_cluster(
                     cl[pi].feat_mask = 5u8
                     let before_n = cl.len()
                     let _ = ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, pref_ls.view_of(), 5u8, mut cl)
-                    if cl.len() < before_n {
-                        cl[pi].feat_mask = 8u8 // formed pref -> reorder before base
-                    } else {
-                        cl[pi].feat_mask = 0u8
-                    }
+                    cl[pi].feat_mask = if cl.len() < before_n { 8u8 } else { 0u8 }
                     break
                 }
                 pi += 1
@@ -5711,36 +5895,49 @@ priv fn font_shape_indic_cluster(
         }
 
         // 4. Below-base & above-base forms (blwf, abvf)
-        // For Telugu/Kannada (BLWF_MODE_POST_ONLY), apply blwf only after first consonant!
+        // For Telugu/Kannada (BLWF_MODE_POST_ONLY), reorder POS_BEFORE_SUB matras after base consonant
+        // and apply blwf only after first consonant!
         if blk_idx == 6u64 || blk_idx == 7u64 {
-            let first_c: u64 = 0
-            while first_c < cl.len() && (cl[first_c].feat_mask == 9u8 || !indic_is_consonant(cl[first_c].to_uni_cp, blk_base)) {
-                first_c += 1
+            let fc = indic_first_cons_idx(cl.view_of(), blk_base)
+            let ins = fc + 1
+            if ins < cl.len() && cl[ins].to_uni_cp == blk_base + 0x3Cu32 { ins += 1 }
+            let mi = ins
+            while mi < cl.len() {
+                let u = cl[mi].to_uni_cp
+                let is_bsub = if u >= blk_base && u < blk_base + 0x80u32 {
+                    let o = u - blk_base
+                    (o >= 0x3Eu32 && o <= 0x42u32) || (o >= 0x46u32 && o <= 0x4Cu32)
+                        || (blk_idx == 6u64 && (o == 0x55u32 || o == 0x56u32))
+                        || (blk_idx == 7u64 && (o == 0x62u32 || o == 0x63u32))
+                } else { false }
+                if is_bsub {
+                    if mi > ins {
+                        let mv = cl[mi]
+                        let q = mi
+                        while q > ins { cl[q] = cl[q - 1]; q -= 1 }
+                        cl[ins] = mv
+                    }
+                    ins += 1
+                }
+                mi += 1
             }
-            for i in (first_c + 1)..cl.len() {
-                if cl[i].feat_mask == 0u8 { cl[i].feat_mask = 3u8 }
-            }
+            for i in (fc + 1)..cl.len() { if cl[i].feat_mask == 0u8 { cl[i].feat_mask = 3u8 } }
             let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x626C7766u32, 0x61627666u32], 3u8, mut cl)
             for i in 0..cl.len() { if cl[i].feat_mask == 3u8 { cl[i].feat_mask = 0u8 } }
         } else {
             let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x626C7766u32, 0x61627666u32], 0u8, mut cl)
         }
 
-        // 5. Post-base forms (pstf) after first consonant (e.g. Bengali Ya-Phalaa, Gurmukhi/Malayalam/Oriya/Tamil)
+        // 5. Post-base forms (pstf) after first consonant
         let pstf_ls = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, stag, [0x70737466u32])
         if !pstf_ls.is_empty() && cl.len() >= 3 {
-            let first_c: u64 = 0
-            while first_c < cl.len() && (cl[first_c].feat_mask == 9u8 || !indic_is_consonant(cl[first_c].to_uni_cp, blk_base)) {
-                first_c += 1
-            }
-            for i in (first_c + 1)..cl.len() {
-                if cl[i].feat_mask == 0u8 { cl[i].feat_mask = 6u8 }
-            }
+            let fc = indic_first_cons_idx(cl.view_of(), blk_base)
+            for i in (fc + 1)..cl.len() { if cl[i].feat_mask == 0u8 { cl[i].feat_mask = 6u8 } }
             let _ = ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, pstf_ls.view_of(), 6u8, mut cl)
             for i in 0..cl.len() { if cl[i].feat_mask == 6u8 { cl[i].feat_mask = 0u8 } }
         }
 
-        // 6. Find base consonant (rightmost remaining unligated consonant; exclude Reph/pref/below/post forms)
+        // 6. Find base consonant (rightmost remaining unligated consonant; exclude Reph/pref)
         let base_idx: u64 = 0
         let found_base = false
         let scan = cl.len()
@@ -5782,34 +5979,21 @@ priv fn font_shape_indic_cluster(
     cl.truncate(cw)
 
     // 8. Final Indic Reordering:
-    //    (a) Reorder pre-base matras (POS_PRE_M) before base (or after explicit halant for Tamil/Malayalam)
+    //    (a) Reorder pre-base matras (POS_PRE_M) after last explicit halant before base, else at start (0)
     let first_pre_moved = false
     let pm_i: u64 = 0
     while pm_i < cl.len() {
         if indic_is_pre_matra(cl[pm_i].to_uni_cp) {
             let target: u64 = 0
-            if is_tamil_mlym {
-                // Position immediately before the base consonant (after any explicit virama/chillu)
-                let b_scan = pm_i
-                while b_scan > 0 {
-                    b_scan -= 1
-                    if cl[b_scan].to_uni_cp == virama { target = b_scan + 1; break }
-                }
-            } else {
-                // Position after last explicit halant before base, else at start of cluster (0)
-                let b_scan = pm_i
-                while b_scan > 0 {
-                    b_scan -= 1
-                    if cl[b_scan].to_uni_cp == virama { target = b_scan + 1; break }
-                }
+            let b_scan = pm_i
+            while b_scan > 0 {
+                b_scan -= 1
+                if cl[b_scan].to_uni_cp == virama { target = b_scan + 1; break }
             }
             if pm_i > target {
                 let im = cl[pm_i]
                 let j = pm_i
-                while j > target {
-                    cl[j] = cl[j - 1]
-                    j -= 1
-                }
+                while j > target { cl[j] = cl[j - 1]; j -= 1 }
                 cl[target] = im
                 if target == 0 { first_pre_moved = true }
             } else if pm_i == 0 {
@@ -5875,18 +6059,9 @@ priv fn font_shape_indic_cluster(
             let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x696E6974u32], 4u8, mut cl) // init
             cl[0].feat_mask = 0u8
         }
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-            0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x68616C6Eu32, 0x726C6967u32, 0x63616C74u32, 0x636C6967u32
-        ], 0u8, mut cl)
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_INDIC_PRES, 0u8, mut cl)
     }
-    ot_sync_marks(ttf, b, gdef_off, gdef_end, mut cl)
-    let has_missing = for i in 0..cl.len() {
-        if cl[i].orig_gid == 0u16 { break true }
-    } else { false }
-    if track_src && !has_missing {
-        font_deva_attribute_text(cps, c_start, c_end, mut cl)
-    }
-    for i in 0..cl.len() { out.push(cl[i]) }
+    ot_cluster_finish(ttf, b, gdef_off, gdef_end, cps, c_start, c_end, track_src, false, mut cl, mut out)
 }
 
 // Khmer syllable shaper (HarfBuzz hb-ot-shaper-khmer.cc)
@@ -5898,6 +6073,7 @@ priv fn khmer_is_mark_or_vowel(cp: u32) -> bool {
     (cp >= 0x17B4u32 && cp <= 0x17DDu32 && cp != 0x17D2u32 && cp != 0x17D4u32 && cp != 0x17D5u32 && cp != 0x17D6u32 && cp != 0x17D8u32 && cp != 0x17D9u32 && cp != 0x17DAu32)
 }
 
+@inline(never)
 priv fn font_shape_khmer_cluster(
     ttf: ParsedTrueType,
     b: [u8],
@@ -5910,18 +6086,11 @@ priv fn font_shape_khmer_cluster(
     c_end: u64,
     mut out: Vec<ShapedGlyphItem>,
 ) {
-    let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start + 2)
-    let track_src = c_end - c_start <= 32
-    for k in c_start..c_end {
-        let smask = if track_src { 1u32 << (k - c_start).to_u32() } else { 0u32 }
-        ot_push_decomposed_item(ttf, cps[k], smask, c_start.to_u32(), mut cl)
-    }
+    let (cl, track_src) = ot_cluster_init(ttf, cps, c_start, c_end)
     if cl.is_empty() { return }
     let khmr = 0x6B686D72u32 // 'khmr'
 
     // HarfBuzz reorder_consonant_syllable (BEFORE basic features!):
-    // Mark post-base items (feat_mask=3), move Coeng+Ro (17D2+179A) to start (feat_mask=1, subsequent=2),
-    // and move VPre (17C1..17C3) to start!
     let n = cl.len()
     for i in 1..n { cl[i].feat_mask = 3u8 }
     let num_coengs: u32 = 0u32
@@ -5948,26 +6117,14 @@ priv fn font_shape_khmer_cluster(
     }
 
     if gsub_off != 0 {
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, [0x6C6F636Cu32, 0x63636D70u32], 0u8, mut cl) // locl, ccmp
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, OT_FEATS_LOCL_CCMP, 0u8, mut cl)
         let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, [0x70726566u32], 1u8, mut cl) // pref
-        // blwf, abvf, pstf apply to all post-base items (feat_mask == 3 or 2)
         for k in 0..cl.len() { if cl[k].feat_mask == 2u8 { cl[k].feat_mask = 4u8 } }
         let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, [0x626C7766u32, 0x61627666u32, 0x70737466u32], 3u8, mut cl)
         let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, [0x626C7766u32, 0x61627666u32, 0x70737466u32, 0x63666172u32], 4u8, mut cl)
-        // Presentation features: pres, abvs, blws, psts, clig, calt
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, [
-            0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x636C6967u32, 0x63616C74u32
-        ], 0u8, mut cl)
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, khmr, OT_FEATS_KHMR_PRES, 0u8, mut cl)
     }
-    let cw: u64 = 0
-    for cr in 0..cl.len() {
-        if !is_format_ignorable_cp(cl[cr].to_uni_cp) { cl[cw] = cl[cr]; cw += 1 }
-    }
-    cl.truncate(cw)
-    ot_sync_marks(ttf, b, gdef_off, gdef_end, mut cl)
-    let has_missing = for k in 0..cl.len() { if cl[k].orig_gid == 0u16 { break true } } else { false }
-    if track_src && !has_missing { font_deva_attribute_text(cps, c_start, c_end, mut cl) }
-    for k in 0..cl.len() { out.push(cl[k]) }
+    ot_cluster_finish(ttf, b, gdef_off, gdef_end, cps, c_start, c_end, track_src, true, mut cl, mut out)
 }
 
 // Myanmar syllable shaper (HarfBuzz hb-ot-shaper-myanmar.cc)
@@ -5984,6 +6141,7 @@ priv fn myanmar_is_tail(cp: u32) -> bool {
         || (cp >= 0x1071u32 && cp <= 0x1074u32) || (cp >= 0x1082u32 && cp <= 0x108Du32) || cp == 0x109Du32
 }
 
+@inline(never)
 priv fn font_shape_myanmar_cluster(
     ttf: ParsedTrueType,
     b: [u8],
@@ -5996,19 +6154,13 @@ priv fn font_shape_myanmar_cluster(
     c_end: u64,
     mut out: Vec<ShapedGlyphItem>,
 ) {
-    let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start)
-    let track_src = c_end - c_start <= 32
-    for k in c_start..c_end {
-        let smask = if track_src { 1u32 << (k - c_start).to_u32() } else { 0u32 }
-        ot_push_decomposed_item(ttf, cps[k], smask, c_start.to_u32(), mut cl)
-    }
+    let (cl, track_src) = ot_cluster_init(ttf, cps, c_start, c_end)
     if cl.is_empty() { return }
     let (stag, is_old) = ot_resolve_script_tag(b, gsub_off, gsub_end, 0x6D796D32u32, 0x6D796D72u32) // mym2 / mymr
     if gsub_off != 0 {
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x6C6F636Cu32, 0x63636D70u32], 0u8, mut cl)
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_LOCL_CCMP, 0u8, mut cl)
     }
     if !is_old && stag == 0x6D796D32u32 {
-        // HarfBuzz initial_reordering_consonant_syllable (positions: 1=PRE_M, 2=PRE_C, 3=BASE_C, 4=AFTER_MAIN, 5=BEFORE_SUB, 6=BELOW_C, 7=AFTER_SUB)
         let n = cl.len()
         let has_kinzi = n >= 4 && (cl[0].to_uni_cp == 0x1004u32 || cl[0].to_uni_cp == 0x101Bu32 || cl[0].to_uni_cp == 0x105Au32)
             && cl[1].to_uni_cp == 0x103Au32 && cl[2].to_uni_cp == 0x1039u32
@@ -6017,11 +6169,7 @@ priv fn font_shape_myanmar_cluster(
             if myanmar_is_cons(cl[k].to_uni_cp) { base = k; break }
         }
         let pos_arr = Vec.filled<u8>(n, 4u8)
-        let idx: u64 = 0
-        if has_kinzi {
-            pos_arr[0] = 4u8; pos_arr[1] = 4u8; pos_arr[2] = 4u8
-            idx = 3u64
-        }
+        let idx: u64 = if has_kinzi { 3u64 } else { 0u64 }
         while idx < base { pos_arr[idx] = 2u8; idx += 1 }
         if idx < n { pos_arr[idx] = 3u8; idx += 1 }
         let cur_p: u8 = 4u8
@@ -6039,7 +6187,6 @@ priv fn font_shape_myanmar_cluster(
             }
             idx += 1
         }
-        // Stable insertion sort by pos_arr
         for s in 1..n {
             let key_it = cl[s]
             let key_p = pos_arr[s]
@@ -6051,48 +6198,37 @@ priv fn font_shape_myanmar_cluster(
             cl[j] = key_it; pos_arr[j] = key_p
         }
         if gsub_off != 0 {
-            let basic: [u32; 4] = [0x72706866u32, 0x70726566u32, 0x626C7766u32, 0x70737466u32] // rphf, pref, blwf, pstf
+            let basic: [u32; 4] = [0x72706866u32, 0x70726566u32, 0x626C7766u32, 0x70737466u32]
             for bi in 0u64..4u64 {
                 let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [basic[bi]], 0u8, mut cl)
             }
-            let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-                0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x636C6967u32, 0x63616C74u32
-            ], 0u8, mut cl)
         }
     } else if gsub_off != 0 {
         let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
             0x726C6967u32, 0x63616C74u32, 0x6C696761u32, 0x636C6967u32
         ], 0u8, mut cl)
     }
-    let cw: u64 = 0
-    for cr in 0..cl.len() {
-        if !is_format_ignorable_cp(cl[cr].to_uni_cp) { cl[cw] = cl[cr]; cw += 1 }
-    }
-    cl.truncate(cw)
-    ot_sync_marks(ttf, b, gdef_off, gdef_end, mut cl)
-    let has_missing = for k in 0..cl.len() { if cl[k].orig_gid == 0u16 { break true } } else { false }
-    if track_src && !has_missing { font_deva_attribute_text(cps, c_start, c_end, mut cl) }
-    for k in 0..cl.len() { out.push(cl[k]) }
+    ot_cluster_finish(ttf, b, gdef_off, gdef_end, cps, c_start, c_end, track_src, true, mut cl, mut out)
 }
 
-// Universal Shaping Engine (HarfBuzz hb-ot-shaper-use.cc): Sinhala, Tibetan, Balinese, Javanese,
-// Sundanese, Batak, Lepcha, Limbu, Buginese, Tai Tham, Cham, Tai Viet, Meetei Mayek, Philippine,
-// Thaana, Kharoshthi, Brahmi, Chakma, Sharada, Grantha, Newa, Siddham, Modi, etc.
+priv const USE_VPRE_LIST: [u32; 26] = [
+    0x0DD9u32, 0x0DDBu32, 0x0F3Fu32, 0x1A19u32, 0x1A55u32, 0x1B3Eu32, 0x1B3Fu32, 0x1BA6u32,
+    0x1C34u32, 0x1C35u32, 0xA9BAu32, 0xA9BBu32, 0xAA2Fu32, 0xAA30u32, 0xAA34u32, 0xAAEBu32,
+    0xAAEEu32, 0x110B1u32, 0x1112Cu32, 0x111B4u32, 0x11347u32, 0x11348u32, 0x11436u32,
+    0x115B0u32, 0x115B8u32, 0x115B9u32,
+]
+priv const USE_HALANT_LIST: [u32; 17] = [
+    0x0DCAu32, 0x1A60u32, 0x1B44u32, 0x1BABu32, 0xA806u32, 0xA8C4u32, 0xA9C0u32, 0xAAF6u32,
+    0x10A3Fu32, 0x11046u32, 0x110B9u32, 0x11133u32, 0x111C0u32, 0x1134Du32, 0x11442u32,
+    0x115BFu32, 0x1163Fu32,
+]
+
 priv fn use_is_vpre(cp: u32) -> bool {
-    cp == 0x0DD9u32 || cp == 0x0DDBu32 || cp == 0x0F3Fu32 || cp == 0x1A19u32 || cp == 0x1A55u32
-        || (cp >= 0x1A6Eu32 && cp <= 0x1A72u32) || cp == 0x1B3Eu32 || cp == 0x1B3Fu32 || cp == 0x1BA6u32
-        || (cp >= 0x1C27u32 && cp <= 0x1C29u32) || cp == 0x1C34u32 || cp == 0x1C35u32
-        || cp == 0xA9BAu32 || cp == 0xA9BBu32 || cp == 0xAA2Fu32 || cp == 0xAA30u32 || cp == 0xAA34u32
-        || cp == 0xAAEBu32 || cp == 0xAAEEu32 || cp == 0x110B1u32 || cp == 0x1112Cu32 || cp == 0x111B4u32
-        || cp == 0x11347u32 || cp == 0x11348u32 || cp == 0x11436u32 || cp == 0x115B0u32
-        || cp == 0x115B8u32 || cp == 0x115B9u32
+    (cp >= 0x1A6Eu32 && cp <= 0x1A72u32) || (cp >= 0x1C27u32 && cp <= 0x1C29u32) || ot_u32_has(USE_VPRE_LIST, cp)
 }
 
 priv fn use_is_halant(cp: u32) -> bool {
-    cp == 0x0DCAu32 || cp == 0x1A60u32 || cp == 0x1B44u32 || cp == 0x1BABu32 || cp == 0xA806u32
-        || cp == 0xA8C4u32 || cp == 0xA9C0u32 || cp == 0xAAF6u32 || cp == 0x10A3Fu32 || cp == 0x11046u32
-        || cp == 0x110B9u32 || cp == 0x11133u32 || cp == 0x111C0u32 || cp == 0x1134Du32 || cp == 0x11442u32
-        || cp == 0x115BFu32 || cp == 0x1163Fu32
+    ot_u32_has(USE_HALANT_LIST, cp)
 }
 
 priv fn use_is_mark_or_mod(cp: u32) -> bool {
@@ -6115,6 +6251,7 @@ priv fn use_is_mark_or_mod(cp: u32) -> bool {
         || (cp >= 0x11630u32 && cp <= 0x11640u32) // Modi vowels
 }
 
+@inline(never)
 priv fn font_shape_use_cluster(
     ttf: ParsedTrueType,
     b: [u8],
@@ -6128,97 +6265,80 @@ priv fn font_shape_use_cluster(
     script_tag: u32,
     mut out: Vec<ShapedGlyphItem>,
 ) {
-    let cl: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(c_end - c_start + 2)
-    let track_src = c_end - c_start <= 32
-    for k in c_start..c_end {
-        let smask = if track_src { 1u32 << (k - c_start).to_u32() } else { 0u32 }
-        ot_push_decomposed_item(ttf, cps[k], smask, c_start.to_u32(), mut cl)
-    }
+    let (cl, track_src) = ot_cluster_init(ttf, cps, c_start, c_end)
     if cl.is_empty() { return }
     let (stag, _) = ot_resolve_script_tag(b, gsub_off, gsub_end, 0u32, script_tag)
-    if gsub_off != 0 {
-        // 1. Default pre-processing: locl, ccmp, nukt, akhn
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-            0x6C6F636Cu32, 0x63636D70u32, 0x6E756B74u32, 0x616B686Eu32
-        ], 0u8, mut cl)
-        // 2. Reordering group: rphf (first 3 glyphs) + pref
-        if cl.len() >= 2 {
-            let lim = if cl.len() < 3 { cl.len() } else { 3u64 }
-            let g0_before = cl[0].orig_gid
-            let len_before = cl.len()
-            for k in 0..lim { cl[k].feat_mask = 1u8 }
-            let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x72706866u32], 1u8, mut cl)
-            for k in 0..cl.len() { cl[k].feat_mask = 0u8 }
-            if !cl.is_empty() && (cl.len() < len_before || cl[0].orig_gid != g0_before) {
-                cl[0].feat_mask = 9u8 // recorded repha
-            }
+    let is_dflt_fb = stag == 0x44464C54u32 && script_tag != 0x44464C54u32
+    if is_dflt_fb {
+        if gsub_off != 0 {
+            let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
+                0x63636D70u32, 0x6C6F636Cu32, 0x726C6967u32, 0x6C696761u32, 0x63616C74u32, 0x636C6967u32
+            ], 0u8, mut cl)
         }
-        let pref_ls = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, stag, [0x70726566u32])
-        if !pref_ls.is_empty() && cl.len() >= 2 {
-            let gids_before: Vec<u16> = Vec.with_capacity<u16>(cl.len())
-            for k in 0..cl.len() { gids_before.push(cl[k].orig_gid) }
-            let _ = ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, pref_ls.view_of(), 0u8, mut cl)
-            for k in 0..cl.len() {
-                if k >= gids_before.len() || cl[k].orig_gid != gids_before[k] {
-                    cl[k].feat_mask = 8u8 // recorded pref -> behaves like VPre
-                    break
+    } else {
+        if gsub_off != 0 {
+            let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_PRE4, 0u8, mut cl)
+            if cl.len() >= 2 {
+                let lim = if cl.len() < 3 { cl.len() } else { 3u64 }
+                let g0_before = cl[0].orig_gid
+                let len_before = cl.len()
+                for k in 0..lim { cl[k].feat_mask = 1u8 }
+                let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [0x72706866u32], 1u8, mut cl)
+                for k in 0..cl.len() { cl[k].feat_mask = 0u8 }
+                if !cl.is_empty() && (cl.len() < len_before || cl[0].orig_gid != g0_before) {
+                    cl[0].feat_mask = 9u8 // recorded repha
                 }
             }
+            let pref_ls = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, stag, [0x70726566u32])
+            if !pref_ls.is_empty() && cl.len() >= 2 {
+                let gids_before: Vec<u16> = Vec.with_capacity<u16>(cl.len())
+                for k in 0..cl.len() { gids_before.push(cl[k].orig_gid) }
+                let _ = ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, pref_ls.view_of(), 0u8, mut cl)
+                for k in 0..cl.len() {
+                    if k >= gids_before.len() || cl[k].orig_gid != gids_before[k] {
+                        cl[k].feat_mask = 8u8 // recorded pref -> behaves like VPre
+                        break
+                    }
+                }
+            }
+            let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_USE_MID, 0u8, mut cl)
         }
-        // 3. Orthographic unit shaping: rkrf, abvf, blwf, half, pstf, vatu, cjct
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-            0x726B7266u32, 0x61627666u32, 0x626C7766u32, 0x68616C66u32, 0x70737466u32, 0x76617475u32, 0x636A6374u32
-        ], 0u8, mut cl)
-    }
 
-    // 4. USE Reordering (HarfBuzz reorder_syllable_use):
-    //    (a) Move repha (feat_mask == 9 or U+111C2/111C3) forward before first post-base mark/halant
-    if cl.len() > 1 && (cl[0].feat_mask == 9u8 || cl[0].to_uni_cp == 0x111C2u32 || cl[0].to_uni_cp == 0x111C3u32) {
-        let dest = cl.len() - 1
-        for k in 1..cl.len() {
-            if use_is_mark_or_mod(cl[k].to_uni_cp) {
-                dest = k - 1; break
+        if cl.len() > 1 && (cl[0].feat_mask == 9u8 || cl[0].to_uni_cp == 0x111C2u32 || cl[0].to_uni_cp == 0x111C3u32) {
+            let dest = cl.len() - 1
+            for k in 1..cl.len() {
+                if use_is_mark_or_mod(cl[k].to_uni_cp) { dest = k - 1; break }
+            }
+            if dest > 0 {
+                let rp = cl[0]
+                for j in 0..dest { cl[j] = cl[j + 1] }
+                cl[dest] = rp
             }
         }
-        if dest > 0 {
-            let rp = cl[0]
-            for j in 0..dest { cl[j] = cl[j + 1] }
-            cl[dest] = rp
-        }
-    }
-    //    (b) Move VPre / MPre / formed pref backward to start (or after explicit halant)
-    let j_anchor: u64 = 0
-    for i in 0..cl.len() {
-        let u = cl[i].to_uni_cp
-        if use_is_halant(u) && cl[i].orig_gid == ttf_cmap_lookup(ttf, u) {
-            j_anchor = i + 1
-        } else if (use_is_vpre(u) || cl[i].feat_mask == 8u8) && j_anchor < i {
-            let t = cl[i]
-            let q = i
-            while q > j_anchor { cl[q] = cl[q - 1]; q -= 1 }
-            cl[j_anchor] = t
-            j_anchor += 1
+        let j_anchor: u64 = 0
+        for i in 0..cl.len() {
+            let u = cl[i].to_uni_cp
+            if use_is_halant(u) && cl[i].orig_gid == ttf_cmap_lookup(ttf, u) {
+                j_anchor = i + 1
+            } else if (use_is_vpre(u) || cl[i].feat_mask == 8u8) && j_anchor < i {
+                let t = cl[i]
+                let q = i
+                while q > j_anchor { cl[q] = cl[q - 1]; q -= 1 }
+                cl[j_anchor] = t
+            }
         }
     }
 
-    // Strip default-ignorable sentinels after reordering/basic shaping
     let cw: u64 = 0
     for cr in 0..cl.len() {
         if !is_format_ignorable_cp(cl[cr].to_uni_cp) { cl[cw] = cl[cr]; cw += 1 }
     }
     cl.truncate(cw)
 
-    // 5. Presentation features: abvs, blws, haln, pres, psts, rlig, liga, calt, clig
-    if gsub_off != 0 {
-        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, [
-            0x61627673u32, 0x626C7773u32, 0x68616C6Eu32, 0x70726573u32, 0x70737473u32,
-            0x726C6967u32, 0x6C696761u32, 0x63616C74u32, 0x636C6967u32
-        ], 0u8, mut cl)
+    if !is_dflt_fb && gsub_off != 0 {
+        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, stag, OT_FEATS_USE_PRES, 0u8, mut cl)
     }
-    ot_sync_marks(ttf, b, gdef_off, gdef_end, mut cl)
-    let has_missing = for k in 0..cl.len() { if cl[k].orig_gid == 0u16 { break true } } else { false }
-    if track_src && !has_missing { font_deva_attribute_text(cps, c_start, c_end, mut cl) }
-    for k in 0..cl.len() { out.push(cl[k]) }
+    ot_cluster_finish(ttf, b, gdef_off, gdef_end, cps, c_start, c_end, track_src, false, mut cl, mut out)
 }
 
 // Marker to_uni_cp: "this glyph stands for the letters in src_mask" (resolved to an interned
@@ -6320,9 +6440,9 @@ priv fn font_resolve_multi_cps(mut entry: RegisteredTtf, text: str, mut items: V
     } else { false }
     if !any { return }
     // Same code point sequence as font_shape_complex_ttf_ex (soft hyphens dropped)
-    let cps: Vec<u32> = Vec.with_capacity<u32>(text.len())
+    let cps: Vec<u32> = Vec.with_capacity<u32>(str_len(text))
     let tp: u64 = 0
-    while tp < text.len() {
+    while tp < str_len(text) {
         let (cp, nxt) = font_next_utf8_cp(text, tp)
         tp = nxt
         if cp != 0x00ADu32 { cps.push(cp) }
@@ -6370,6 +6490,7 @@ priv fn gpos_read_mark_rec(b: [u8], arr_off: u64, mark_idx: u64, end: u64) -> Op
 
 // OpenType GPOS Type 3 CursivePos ('curs') — exact HarfBuzz CursivePosFormat1 + chain propagation.
 // Enables diagonal cascading for Urdu Nastaliq (NotoNastaliq) and cursive Arabic/Syriac fonts!
+@inline(never)
 priv fn gpos_apply_cursive(
     ttf: ParsedTrueType,
     b: [u8],
@@ -6481,6 +6602,297 @@ priv fn gpos_apply_cursive(
     }
 }
 
+// Compact GPOS Type 1 (SinglePos), extended Type 2 (PairPos), and Type 7/8 (ContextPos/ChainContextPos)
+@inline(never)
+priv fn gpos_apply_val_rec(
+    ttf: ParsedTrueType,
+    b: [u8],
+    off: u64,
+    end: u64,
+    vf: u16,
+    scale: f64,
+    idx: u64,
+    mut items: Vec<ShapedGlyphItem>,
+) -> bool {
+    if (vf & 0x0Fu16) == 0u16 || idx >= items.len() { return false }
+    let p = off
+    let changed = false
+    if (vf & 1u16) != 0u16 {
+        if p + 2 <= end {
+            let dx = font_i16_be(b, p)
+            if dx != 0i16 {
+                items[idx].x_off_1000 += (dx.to_f64() * scale).to_f32()
+                changed = true
+            }
+        }
+        p += 2
+    }
+    if (vf & 2u16) != 0u16 {
+        if p + 2 <= end {
+            let dy = font_i16_be(b, p)
+            if dy != 0i16 {
+                items[idx].y_off_1000 += (dy.to_f64() * scale).to_f32()
+                changed = true
+            }
+        }
+        p += 2
+    }
+    if (vf & 4u16) != 0u16 {
+        if p + 2 <= end {
+            let da = font_i16_be(b, p).to_i32()
+            if da != 0i32 {
+                let cur = if items[idx].x_adv_raw >= 0 { items[idx].x_adv_raw } else { ttf_glyph_advance_raw(ttf, items[idx].orig_gid).to_i32() }
+                let nxt = cur + da
+                items[idx].x_adv_raw = if nxt < 0i32 { 0i32 } else { nxt }
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+@inline(never)
+priv fn gpos_apply_lookup_at(
+    ttf: ParsedTrueType,
+    b: [u8],
+    ll_off: u64,
+    total_l: u64,
+    gpos_end: u64,
+    gdef_off: u64,
+    gdef_end: u64,
+    lidx: u16,
+    pos: u64,
+    depth: u8,
+    scale: f64,
+    mut ops_budget: u32,
+    mut items: Vec<ShapedGlyphItem>,
+) -> Option<u64> {
+    if depth > 8u8 || pos >= items.len() || ops_budget == 0u32 || lidx.to_u64() >= total_l { return .None }
+    let lo = ll_off + font_u16_be(b, ll_off + 2 + lidx.to_u64() * 2).to_u64()
+    if lo + 6 > gpos_end { return .None }
+    let ltype = font_u16_be(b, lo)
+    let lflag = font_u16_be(b, lo + 2)
+    let sc = font_u16_be(b, lo + 4).to_u64()
+    if lo + 6 + sc * 2 > gpos_end { return .None }
+    let mfs: u16 = if (lflag & 0x0010u16) != 0u16 && lo + 6 + sc * 2 + 2 <= gpos_end {
+        font_u16_be(b, lo + 6 + sc * 2)
+    } else { 0u16 }
+    if ot_skip_item(ttf, b, gdef_off, gdef_end, lflag, mfs, items[pos]) { return .None }
+    let cur_gid = items[pos].orig_gid
+
+    for si in 0..sc {
+        if ops_budget == 0u32 { return .None }
+        ops_budget -= 1u32
+        let (eff, so) = ot_unwrap_ext(b, gpos_end, 9u16, ltype, lo + font_u16_be(b, lo + 6 + si * 2).to_u64())
+        if so + 6 > gpos_end { continue }
+        let fmt = font_u16_be(b, so)
+        if eff == 1u16 {
+            let cov = so + font_u16_be(b, so + 2).to_u64()
+            let vf = font_u16_be(b, so + 4)
+            let .Some(ci) = gpos_raw_coverage_index(b, cov, gpos_end, cur_gid) else { continue }
+            if fmt == 1u16 {
+                let _ = gpos_apply_val_rec(ttf, b, so + 6, gpos_end, vf, scale, pos, mut items)
+                return .Some(pos + 1)
+            } else if fmt == 2u16 && so + 8 <= gpos_end {
+                let vcnt = font_u16_be(b, so + 6).to_u64()
+                if ci.to_u64() < vcnt {
+                    let _ = gpos_apply_val_rec(ttf, b, so + 8 + ci.to_u64() * gpos_value_record_size(vf), gpos_end, vf, scale, pos, mut items)
+                    return .Some(pos + 1)
+                }
+            }
+        } else if eff == 2u16 && so + 10 <= gpos_end {
+            let vf1 = font_u16_be(b, so + 4)
+            let vf2 = font_u16_be(b, so + 6)
+            if depth == 0u8 && (vf1 & 0x03u16) == 0u16 && vf2 == 0u16 { continue }
+            let cov = so + font_u16_be(b, so + 2).to_u64()
+            let .Some(ci) = gpos_raw_coverage_index(b, cov, gpos_end, cur_gid) else { continue }
+            let .Some(j) = ot_next_active(ttf, b, gdef_off, gdef_end, lflag, mfs, items.view_of(), pos + 1) else { continue }
+            let g2 = items[j].orig_gid
+            let sz1 = gpos_value_record_size(vf1)
+            let sz2 = gpos_value_record_size(vf2)
+            if fmt == 1u16 {
+                let ps_cnt = font_u16_be(b, so + 8).to_u64()
+                if ci.to_u64() >= ps_cnt || so + 10 + (ci.to_u64() + 1) * 2 > gpos_end { continue }
+                let pso = so + font_u16_be(b, so + 10 + ci.to_u64() * 2).to_u64()
+                if pso + 2 > gpos_end { continue }
+                let pv_cnt = font_u16_be(b, pso).to_u64()
+                let stride = 2 + sz1 + sz2
+                if pso + 2 + pv_cnt * stride > gpos_end { continue }
+                let lo_p: u64 = 0
+                let hi_p: u64 = pv_cnt
+                while lo_p < hi_p {
+                    let mid = lo_p + ((hi_p - lo_p) >> 1)
+                    let pvo = pso + 2 + mid * stride
+                    let g2m = font_u16_be(b, pvo)
+                    if g2 < g2m { hi_p = mid }
+                    else if g2 > g2m { lo_p = mid + 1 }
+                    else {
+                        let _ = gpos_apply_val_rec(ttf, b, pvo + 2, gpos_end, vf1, scale, pos, mut items)
+                        let a2 = gpos_apply_val_rec(ttf, b, pvo + 2 + sz1, gpos_end, vf2, scale, j, mut items)
+                        return .Some(if a2 { j + 1 } else { pos + 1 })
+                    }
+                }
+            } else if fmt == 2u16 && so + 16 <= gpos_end {
+                let c1_cnt = font_u16_be(b, so + 12)
+                let c2_cnt = font_u16_be(b, so + 14)
+                let c1 = ot_class_def(b, so + font_u16_be(b, so + 8).to_u64(), gpos_end, cur_gid)
+                let c2 = ot_class_def(b, so + font_u16_be(b, so + 10).to_u64(), gpos_end, g2)
+                if c1 < c1_cnt && c2 < c2_cnt {
+                    let vo = so + 16 + (c1.to_u64() * c2_cnt.to_u64() + c2.to_u64()) * (sz1 + sz2)
+                    if vo + sz1 + sz2 <= gpos_end {
+                        let _ = gpos_apply_val_rec(ttf, b, vo, gpos_end, vf1, scale, pos, mut items)
+                        let a2 = gpos_apply_val_rec(ttf, b, vo + sz1, gpos_end, vf2, scale, j, mut items)
+                        return .Some(if a2 { j + 1 } else { pos + 1 })
+                    }
+                }
+            }
+        } else if eff == 7u16 || eff == 8u16 {
+            let is_ch = eff == 8u16
+            if fmt == 3u16 {
+                let p = so + 2
+                let bt_cnt: u64 = 0; let bt_arr: u64 = 0
+                if is_ch {
+                    if p + 2 > gpos_end { continue }
+                    bt_cnt = font_u16_be(b, p).to_u64(); bt_arr = p + 2; p = bt_arr + bt_cnt * 2
+                }
+                if p + 2 > gpos_end { continue }
+                let in_cnt = font_u16_be(b, p).to_u64()
+                let (in_arr, la_cnt, la_arr, scnt, rec_off): (u64, u64, u64, u64, u64) = if !is_ch {
+                    if p + 4 > gpos_end { continue }
+                    (p + 4, 0u64, 0u64, font_u16_be(b, p + 2).to_u64(), p + 4 + in_cnt * 2)
+                } else {
+                    let ia = p + 2; let p2 = ia + in_cnt * 2
+                    if p2 + 2 > gpos_end { continue }
+                    let lc = font_u16_be(b, p2).to_u64(); let la = p2 + 2; let p3 = la + lc * 2
+                    if p3 + 2 > gpos_end { continue }
+                    (ia, lc, la, font_u16_be(b, p3).to_u64(), p3 + 2)
+                }
+                if rec_off + scnt * 4 > gpos_end { continue }
+                if ot_match_ctx_seq(ttf, b, gpos_end, gdef_off, gdef_end, lflag, mfs, items.view_of(), pos, 3u8, so, 0, 0, 0, bt_arr, bt_cnt, in_arr, in_cnt, la_arr, la_cnt) is .Some((in_p, in_n)) {
+                    let lim = if scnt > OT_GSUB_MAX_NESTED_RECS { OT_GSUB_MAX_NESTED_RECS } else { scnt }
+                    for ri in 0..lim {
+                        let sq = font_u16_be(b, rec_off + ri * 4).to_u64()
+                        if sq < in_n {
+                            let _ = gpos_apply_lookup_at(ttf, b, ll_off, total_l, gpos_end, gdef_off, gdef_end, font_u16_be(b, rec_off + ri * 4 + 2), in_p[sq], depth + 1u8, scale, mut ops_budget, mut items)
+                        }
+                    }
+                    return .Some(if in_n > 0u64 { in_p[in_n - 1u64] + 1u64 } else { pos + 1 })
+                }
+            } else if fmt == 1u16 || fmt == 2u16 {
+                let cov = so + font_u16_be(b, so + 2).to_u64()
+                let .Some(ci) = gpos_raw_coverage_index(b, cov, gpos_end, cur_gid) else { continue }
+                let (bt_co, in_co, la_co, set_base, set_cnt, set_idx): (u64, u64, u64, u64, u64, u64) = if fmt == 1u16 {
+                    (0u64, 0u64, 0u64, so + 6, font_u16_be(b, so + 4).to_u64(), ci.to_u64())
+                } else if !is_ch {
+                    if so + 8 > gpos_end { continue }
+                    let ic = so + font_u16_be(b, so + 4).to_u64()
+                    (0u64, ic, 0u64, so + 8, font_u16_be(b, so + 6).to_u64(), ot_class_def(b, ic, gpos_end, cur_gid).to_u64())
+                } else {
+                    if so + 12 > gpos_end { continue }
+                    let ic = so + font_u16_be(b, so + 6).to_u64()
+                    (so + font_u16_be(b, so + 4).to_u64(), ic, so + font_u16_be(b, so + 8).to_u64(), so + 12, font_u16_be(b, so + 10).to_u64(), ot_class_def(b, ic, gpos_end, cur_gid).to_u64())
+                }
+                if set_idx >= set_cnt || set_base + (set_idx + 1) * 2 > gpos_end { continue }
+                let srel = font_u16_be(b, set_base + set_idx * 2).to_u64()
+                if srel == 0 { continue }
+                let rset = so + srel
+                if rset + 2 > gpos_end { continue }
+                let rcnt = font_u16_be(b, rset).to_u64()
+                if rset + 2 + rcnt * 2 > gpos_end { continue }
+                for rj in 0..rcnt {
+                    if ops_budget == 0u32 { return .None }
+                    ops_budget -= 1u32
+                    let p = rset + font_u16_be(b, rset + 2 + rj * 2).to_u64()
+                    let bt_cnt: u64 = 0; let bt_arr: u64 = 0
+                    if is_ch {
+                        if p + 2 > gpos_end { continue }
+                        bt_cnt = font_u16_be(b, p).to_u64(); bt_arr = p + 2; p = bt_arr + bt_cnt * 2
+                    }
+                    if p + 2 > gpos_end { continue }
+                    let in_cnt = font_u16_be(b, p).to_u64()
+                    if in_cnt < 1 { continue }
+                    let (in_arr, la_cnt, la_arr, scnt, rec_off): (u64, u64, u64, u64, u64) = if !is_ch {
+                        if p + 4 > gpos_end { continue }
+                        (p + 4, 0u64, 0u64, font_u16_be(b, p + 2).to_u64(), p + 4 + (in_cnt - 1) * 2)
+                    } else {
+                        let ia = p + 2; let p2 = ia + (in_cnt - 1) * 2
+                        if p2 + 2 > gpos_end { continue }
+                        let lc = font_u16_be(b, p2).to_u64(); let la = p2 + 2; let p3 = la + lc * 2
+                        if p3 + 2 > gpos_end { continue }
+                        (ia, lc, la, font_u16_be(b, p3).to_u64(), p3 + 2)
+                    }
+                    if rec_off + scnt * 4 > gpos_end { continue }
+                    if ot_match_ctx_seq(ttf, b, gpos_end, gdef_off, gdef_end, lflag, mfs, items.view_of(), pos, fmt.to_u8(), so, bt_co, in_co, la_co, bt_arr, bt_cnt, in_arr, in_cnt - 1, la_arr, la_cnt) is .Some((in_p, in_n)) {
+                        let lim = if scnt > OT_GSUB_MAX_NESTED_RECS { OT_GSUB_MAX_NESTED_RECS } else { scnt }
+                        for ri in 0..lim {
+                            let sq = font_u16_be(b, rec_off + ri * 4).to_u64()
+                            if sq < in_n {
+                                let _ = gpos_apply_lookup_at(ttf, b, ll_off, total_l, gpos_end, gdef_off, gdef_end, font_u16_be(b, rec_off + ri * 4 + 2), in_p[sq], depth + 1u8, scale, mut ops_budget, mut items)
+                            }
+                        }
+                        return .Some(if in_n > 0u64 { in_p[in_n - 1u64] + 1u64 } else { pos + 1 })
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+@inline(never)
+priv fn gpos_apply_pos_lookups(
+    ttf: ParsedTrueType,
+    b: [u8],
+    gdef_off: u64,
+    gdef_end: u64,
+    v2_tag: u32,
+    v1_tag: u32,
+    mut items: Vec<ShapedGlyphItem>,
+) {
+    let gpos_off = ttf.gpos_offset.to_u64()
+    let gpos_end = gpos_off + ttf.gpos_length.to_u64()
+    if gpos_off == 0 || gpos_off + 10 > gpos_end || gpos_end > b.len() || items.is_empty() || ttf.units_per_em == 0 {
+        return
+    }
+    let ll_off = gpos_off + font_u16_be(b, gpos_off + 8).to_u64()
+    if ll_off + 2 > gpos_end { return }
+    let total_l = font_u16_be(b, ll_off).to_u64()
+    if total_l == 0 || ll_off + 2 + total_l * 2 > gpos_end { return }
+    let (stag, _) = ot_resolve_script_tag(b, gpos_off, gpos_end, v2_tag, v1_tag)
+    let lookups = ot_collect_script_feat_lookups(b, gpos_off, gpos_end, stag, [0x64697374u32, 0x6B65726Eu32])
+    if lookups.is_empty() { return }
+    let scale = 1000.0 / ttf.units_per_em.to_f64()
+    let ops_budget = ot_gsub_initial_budget(items.len(), lookups.len())
+    for li in 0..lookups.len() {
+        if ops_budget == 0u32 { break }
+        let lidx = lookups[li]
+        let l64 = lidx.to_u64()
+        if l64 >= total_l { continue }
+        let lo = ll_off + font_u16_be(b, ll_off + 2 + l64 * 2).to_u64()
+        if lo + 6 > gpos_end { continue }
+        let lt = font_u16_be(b, lo)
+        let sc = font_u16_be(b, lo + 4).to_u64()
+        if sc == 0 || lo + 6 + sc * 2 > gpos_end { continue }
+        let has_work = for si in 0..sc {
+            let (eff, so) = ot_unwrap_ext(b, gpos_end, 9u16, lt, lo + font_u16_be(b, lo + 6 + si * 2).to_u64())
+            if eff == 1u16 || eff == 7u16 || eff == 8u16 { break true }
+            if eff == 2u16 && so + 8 <= gpos_end && ((font_u16_be(b, so + 4) & 0x03u16) != 0u16 || font_u16_be(b, so + 6) != 0u16) {
+                break true
+            }
+        } else { false }
+        if !has_work { continue }
+        let pos: u64 = 0
+        while pos < items.len() && ops_budget > 0u32 {
+            if gpos_apply_lookup_at(ttf, b, ll_off, total_l, gpos_end, gdef_off, gdef_end, lidx, pos, 0u8, scale, mut ops_budget, mut items) is .Some(np) {
+                pos = if np > pos { np } else { pos + 1 }
+            } else {
+                pos += 1
+            }
+        }
+    }
+}
+
+@inline(never)
 priv fn gpos_apply_marks(
     ttf: ParsedTrueType,
     b: [u8],
@@ -6877,8 +7289,8 @@ priv fn ttf_glyph_bbox_x_center_1000(ttf: ParsedTrueType, orig_gid: u16) -> Opti
 
 // Shape complex text (Arabic/Persian/Hebrew RTL + Devanagari dev2 + Thai + GPOS marks/abvm/blwm)
 // into visual-order ShapedGlyphItems while preserving logical UTF-8 text outside.
-priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
-    let tlen = text.len()
+priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true, lang_tag: u32 = 0u32) -> Vec<ShapedGlyphItem> {
+    let tlen = str_len(text)
     let cps: Vec<u32> = Vec.with_capacity<u32>(tlen)
     let has_rtl = false
     let has_bidi_ctrl = false
@@ -7001,21 +7413,8 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
 
             if other_rtl_tag != 0u32 && gsub_off != 0 {
                 if other_rtl_shaper == SHAPER_ARABIC {
-                    // Universal RTL ArabicJoining pipeline (Syriac, Mandaic, N'Ko, Adlam, Hanifi Rohingya, Sogdian, ...)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x63636D70u32, 0x6C6F636Cu32], 0u8, mut items) // ccmp, locl
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x69736F6Cu32], 1u8, mut items) // isol
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x66696E61u32], 4u8, mut items) // fina
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x66696E32u32], 6u8, mut items) // fin2
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x66696E33u32], 7u8, mut items) // fin3
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x6D656469u32], 3u8, mut items) // medi
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x6D656432u32], 5u8, mut items) // med2
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x696E6974u32], 2u8, mut items) // init
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x726C6967u32, 0x72636C74u32, 0x63616C74u32], 0u8, mut items)
-                    if allow_liga {
-                        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x6C696761u32, 0x636C6967u32], 0u8, mut items)
-                    }
+                    ot_run_joining_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, allow_liga, mut items)
                 } else if other_rtl_shaper == SHAPER_HEBREW {
-                    // HarfBuzz reorder_marks_hebrew (patach/qamats + sheva/hiriq + meteg) + Hebrew GSUB
                     let hi: u64 = 2
                     while hi < items.len() {
                         let c0 = items[hi - 2].to_uni_cp
@@ -7031,14 +7430,11 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                         0x63636D70u32, 0x6C6F636Cu32, 0x726C6967u32, 0x63616C74u32
                     ], 0u8, mut items)
                 } else if other_rtl_shaper == SHAPER_USE {
-                    // RTL USE (Thaana, Kharoshthi)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [
-                        0x6C6F636Cu32, 0x63636D70u32, 0x6E756B74u32, 0x616B686Eu32, 0x72706866u32, 0x70726566u32,
-                        0x726B7266u32, 0x61627666u32, 0x626C7766u32, 0x68616C66u32, 0x70737466u32, 0x76617475u32,
-                        0x636A6374u32, 0x70726573u32, 0x61627673u32, 0x626C7773u32, 0x70737473u32, 0x63616C74u32, 0x636C6967u32
-                    ], 0u8, mut items)
+                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, OT_FEATS_PRE4, 0u8, mut items)
+                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [0x72706866u32, 0x70726566u32], 0u8, mut items)
+                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, OT_FEATS_USE_MID, 0u8, mut items)
+                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, OT_FEATS_USE_PRES, 0u8, mut items)
                 } else {
-                    // Generic RTL OpenType (Samaritan, Phoenician, Imperial Aramaic, Avestan, Old Turkic, ...)
                     let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, other_rtl_tag, [
                         0x63636D70u32, 0x6C6F636Cu32, 0x726C6967u32, 0x72636C74u32, 0x63616C74u32, 0x6C696761u32, 0x636C6967u32
                     ], 0u8, mut items)
@@ -7113,6 +7509,10 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
             if !ttf.gpos_curs_refs.is_empty() {
                 gpos_apply_cursive(ttf, b, gdef_off, gdef_end, ttf.gpos_curs_refs.view_of(), true, mut items)
             }
+            if ttf.gpos_offset != 0u32 {
+                let rtl_gt = if other_rtl_tag != 0u32 { other_rtl_tag } else { 0x61726162u32 }
+                gpos_apply_pos_lookups(ttf, b, gdef_off, gdef_end, 0u32, rtl_gt, mut items)
+            }
             if need_mark_pos {
                 gpos_apply_marks(ttf, b, gdef_off, gdef_end, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
                 for mi in 1..items.len() {
@@ -7151,9 +7551,15 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
             let has_thai_lao = false
             let thai_lao_tag = thai_tag
             let ltr_join_tag: u32 = 0u32
+            let gpos_v2: u32 = 0u32
+            let gpos_v1: u32 = 0x44464C54u32
             for k in 0..slen {
                 let cp = cps[span.start + k]
-                let (_, v1_t, shp) = ot_script_info(cp)
+                let (v2_t, v1_t, shp) = ot_script_info(cp)
+                if shp != SHAPER_DEFAULT && gpos_v1 == 0x44464C54u32 {
+                    gpos_v2 = v2_t
+                    gpos_v1 = v1_t
+                }
                 if shp == SHAPER_INDIC || shp == SHAPER_KHMER || shp == SHAPER_MYANMAR || shp == SHAPER_USE {
                     has_complex_ltr = true
                 } else if shp == SHAPER_THAI_LAO {
@@ -7166,6 +7572,7 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
 
             if has_complex_ltr {
                 // Universal syllable segmentation & dispatch for Indic (9 scripts), Khmer, Myanmar, and USE
+                let has_myanmar = false
                 let k = span.start
                 while k < span.end {
                     let cp = cps[k]
@@ -7223,6 +7630,7 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                             k = ce
                         }
                     } else if shp == SHAPER_MYANMAR {
+                        has_myanmar = true
                         let ce = k
                         // Optional Kinzi (1004/101B/105A + 103A + 1039)
                         if ce + 3 < span.end && (cps[ce] == 0x1004u32 || cps[ce] == 0x101Bu32 || cps[ce] == 0x105Au32)
@@ -7287,6 +7695,13 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                         k += 1
                     }
                 }
+                if has_myanmar && gsub_off != 0 {
+                    let (mstag, m_old) = ot_resolve_script_tag(b, gsub_off, gsub_end, 0x6D796D32u32, 0x6D796D72u32)
+                    if !m_old && mstag == 0x6D796D32u32 {
+                        let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, mstag, OT_FEATS_KHMR_PRES, 0u8, mut items)
+                        ot_sync_marks(ttf, b, gdef_off, gdef_end, mut items)
+                    }
+                }
             } else if ltr_join_tag != 0u32 {
                 // LTR ArabicJoining scripts (Mongolian, Phags-pa)
                 let forms = arabic_compute_forms(cps.view_of()[span.start..span.end])
@@ -7318,12 +7733,7 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                     })
                 }
                 if gsub_off != 0 {
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x63636D70u32, 0x6C6F636Cu32], 0u8, mut items)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x69736F6Cu32], 1u8, mut items)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x66696E61u32], 4u8, mut items)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x6D656469u32], 3u8, mut items)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x696E6974u32], 2u8, mut items)
-                    let _ = ot_run_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, [0x726C6967u32, 0x72636C74u32, 0x63616C74u32, 0x6C696761u32, 0x636C6967u32], 0u8, mut items)
+                    ot_run_joining_feats(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, ltr_join_tag, true, mut items)
                 }
                 let mw: u64 = 0
                 for mr in 0..items.len() {
@@ -7464,29 +7874,32 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
             if !ttf.gpos_curs_refs.is_empty() {
                 gpos_apply_cursive(ttf, b, gdef_off, gdef_end, ttf.gpos_curs_refs.view_of(), false, mut items)
             }
+            if ttf.gpos_offset != 0u32 {
+                gpos_apply_pos_lookups(ttf, b, gdef_off, gdef_end, gpos_v2, gpos_v1, mut items)
+            }
             if need_mark_pos {
                 gpos_apply_marks(ttf, b, gdef_off, gdef_end, ttf.gpos_mark_refs.view_of(), ttf.units_per_em, mut items)
             }
             if has_complex_ltr {
                 // HarfBuzz HB_OT_SHAPE_ZERO_WIDTH_MARKS_NONE (Indic/Khmer/USE):
-                // Spacing vowel signs (Mc) often have GDEF class 3 (Mark) with positive hmtx advance
-                // (e.g. NotoSansTamil/Malayalam/Kannada/Telugu/Oriya/Sinhala/Grantha). Clear is_mark
+                // Spacing vowel signs (Mc) often have GDEF class 3 (Mark) with positive hmtx/GPOS advance
+                // (e.g. NotoSansTamil/Malayalam/Kannada/Telugu/Oriya/Sinhala/Grantha/TaiTham). Clear is_mark
                 // after GPOS so their advance width & dist PairPos kerning are honored!
                 let upem_f = ttf.units_per_em.to_f64()
                 let last_b_adv: f32 = 0.0f32
                 for mi in 0..items.len() {
                     let raw_a = ttf_glyph_advance_raw(ttf, items[mi].orig_gid)
+                    let eff_a = if items[mi].x_adv_raw >= 0 { items[mi].x_adv_raw } else { raw_a.to_i32() }
                     if items[mi].is_mark {
-                        if raw_a > 0u16 {
+                        if eff_a > 0i32 {
                             if items[mi].has_gpos {
                                 items[mi].x_off_1000 -= last_b_adv
                             }
                             items[mi].is_mark = false
-                            last_b_adv = if upem_f > 0.0 { (raw_a.to_f64() * 1000.0 / upem_f).to_f32() } else { 0.0f32 }
+                            last_b_adv = if upem_f > 0.0 { (eff_a.to_f64() * 1000.0 / upem_f).to_f32() } else { 0.0f32 }
                         }
                     } else {
-                        let eff_a = if items[mi].x_adv_raw >= 0 { items[mi].x_adv_raw.to_f64() } else { raw_a.to_f64() }
-                        last_b_adv = if upem_f > 0.0 { (eff_a * 1000.0 / upem_f).to_f32() } else { 0.0f32 }
+                        last_b_adv = if upem_f > 0.0 { (eff_a.to_f64() * 1000.0 / upem_f).to_f32() } else { 0.0f32 }
                     }
                 }
             }
@@ -7498,6 +7911,16 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
             let cp = out[i].to_uni_cp
             if cp < 128u32 && out[i].orig_gid == ttf.ascii_gid[cp.to_u64()] {
                 out[i].orig_gid = ttf_numeric_gid(ttf, cp, out[i].orig_gid, numeric)
+            }
+        }
+    }
+    if lang_tag != 0u32 && ttf.gsub_offset != 0u32 {
+        let locl_ls = ttf_cjk_locl_lookups(ttf, lang_tag)
+        if !locl_ls.is_empty() {
+            for i in 0..out.len() {
+                if out[i].to_uni_cp >= 0x2E80u32 {
+                    out[i].orig_gid = ttf_apply_single_subst_lookups(ttf, locl_ls.view_of(), out[i].orig_gid)
+                }
             }
         }
     }
@@ -7604,7 +8027,7 @@ priv fn font_word_cache_get_or_shape(mut entry: RegisteredTtf, text: str, s: u64
         return .Some(hit)
     }
     let wlen = e - s
-    let w_str = if s == 0 && e == text.len() { text.clone() } else { let v: view str = text[s..e]; v.to_owned() }
+    let w_str = if s == 0 && e == str_len(text) { text.clone() } else { let v: view str = text[s..e]; v.to_owned() }
     let items = font_shape_complex_ttf_ex(entry.ttf, w_str, true, true)
     if items.len() > 255 {
         return .None
@@ -7638,7 +8061,7 @@ priv fn font_word_cache_get_or_shape(mut entry: RegisteredTtf, text: str, s: u64
 }
 
 priv fn font_is_pure_rtl_cacheable(text: str) -> (bool, bool) {
-    let n = text.len()
+    let n = str_len(text)
     let pos: u64 = 0
     let has_rtl = false
     let has_space = false
@@ -7679,14 +8102,14 @@ priv fn font_push_cached_word(mut entry: RegisteredTtf, text: str, ws: u64, we: 
     }
 }
 
-priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
+priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true, lang_tag: u32 = 0u32) -> Vec<ShapedGlyphItem> {
     let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
-    if !allow_liga || !allow_calt || ttf_numeric_active(entry.ttf, numeric) || entry.ttf.has_space_in_gsub || text.is_empty() || !ok_rtl {
-        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, numeric, allow_calt)
+    if !allow_liga || !allow_calt || lang_tag != 0u32 || ttf_numeric_active(entry.ttf, numeric) || entry.ttf.has_space_in_gsub || str_empty(text) || !ok_rtl {
+        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, numeric, allow_calt, lang_tag)
         font_resolve_multi_cps(mut entry, text, mut items)
         return items
     }
-    let n = text.len()
+    let n = str_len(text)
     let out: Vec<ShapedGlyphItem> = Vec.with_capacity<ShapedGlyphItem>(n)
     if !has_sp {
         font_push_cached_word(mut entry, text, 0, n, mut out)
@@ -7726,6 +8149,7 @@ pub fn FontRegistry.measure_text_mut(
     letter_spacing: f64,
     ligatures: FontLigatures = FontLigatures.Normal,
     numeric: FontNumeric = FontNumeric.Normal,
+    lang_tag: u32 = 0u32,
 ) -> f64 {
     if font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len() {
         let idx = (font_id - 14).to_u64()
@@ -7733,21 +8157,21 @@ pub fn FontRegistry.measure_text_mut(
         if font_needs_complex_shaping(text) || ttf_text_needs_calt(reg.ttfs[idx].ttf, text, allow_calt) {
             let allow_liga = ligatures.enabled(letter_spacing)
             let tabular = ttf_numeric_active(reg.ttfs[idx].ttf, numeric)
-            if allow_liga && allow_calt && !tabular && !reg.ttfs[idx].ttf.has_space_in_gsub {
+            if allow_liga && allow_calt && lang_tag == 0u32 && !tabular && !reg.ttfs[idx].ttf.has_space_in_gsub {
                 let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
                 if ok_rtl && !has_sp {
-                    if font_word_cache_get_or_shape(mut reg.ttfs[idx], text, 0, text.len()) is .Some(si) {
+                    if font_word_cache_get_or_shape(mut reg.ttfs[idx], text, 0, str_len(text)) is .Some(si) {
                         let ca = reg.ttfs[idx].word_cache_adv[si].to_f64()
                         return font_items_width_pt(ca, reg.ttfs[idx].word_cache_k1000[si].to_f64(), font_size, reg.ttfs[idx].ttf.units_per_em)
                     }
                 }
             }
-            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, allow_liga, numeric, allow_calt)
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, allow_liga, numeric, allow_calt, lang_tag)
             let (w_adv, w_k1000, bcnt) = font_measure_items(reg.ttfs[idx].ttf, items.view_of())
             return font_items_width_pt(w_adv, w_k1000, font_size, reg.ttfs[idx].ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
     }
-    reg.measure_text(font_id, text, font_size, letter_spacing, ligatures, numeric)
+    reg.measure_text(font_id, text, font_size, letter_spacing, ligatures, numeric, lang_tag)
 }
 
 priv fn font_kern_slot(left: u16, right: u16) -> u64 {
@@ -7810,6 +8234,7 @@ pub fn FontRegistry.measure_text(
     letter_spacing: f64,
     ligatures: FontLigatures = FontLigatures.Normal,
     numeric: FontNumeric = FontNumeric.Normal,
+    lang_tag: u32 = 0u32,
 ) -> f64 {
     let total: f64 = 0.0
     let is_ttf = font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len()
@@ -7821,15 +8246,16 @@ pub fn FontRegistry.measure_text(
         let allow_calt = ligatures.calt_enabled(letter_spacing)
         if font_needs_complex_shaping(text) || ttf_text_needs_calt(entry.ttf, text, allow_calt) {
             let allow_liga = ligatures.enabled(letter_spacing)
-            if allow_liga && allow_calt && !tabular && !entry.word_cache_slots.is_empty() {
-                if font_word_cache_lookup(entry, text, 0, text.len()) is .Some(si) {
+            if allow_liga && allow_calt && lang_tag == 0u32 && !tabular && !entry.word_cache_slots.is_empty() {
+                if font_word_cache_lookup(entry, text, 0, str_len(text)) is .Some(si) {
                     return font_items_width_pt(entry.word_cache_adv[si].to_f64(), entry.word_cache_k1000[si].to_f64(), font_size, entry.ttf.units_per_em)
                 }
             }
-            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, numeric, allow_calt)
+            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, numeric, allow_calt, lang_tag)
             let (w_adv, w_k1000, bcnt) = font_measure_items(entry.ttf, items.view_of())
             return font_items_width_pt(w_adv, w_k1000, font_size, entry.ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
+        let locl_ls = ttf_cjk_locl_lookups(entry.ttf, lang_tag)
         let subpixel = !ligatures.enabled(letter_spacing)
         let em = if subpixel { font_subpixel_em(eff_sz) } else { 0.0 }
         let adv_k = font_adv_pt_per_unit(font_size, entry.ttf.units_per_em)
@@ -7898,6 +8324,9 @@ pub fn FontRegistry.measure_text(
                 cur_gid = ttf_numeric_gid(entry.ttf, cp1, g1, numeric)
                 if cur_gid != g1 { cur_ascii = 0u8 }
             }
+            if !is_pa && !locl_ls.is_empty() && cp1 >= 0x2E80u32 {
+                cur_gid = ttf_apply_single_subst_lookups(entry.ttf, locl_ls.view_of(), cur_gid)
+            }
             if has_prev && has_kern {
                 let k1000 = font_pair_kern_1000_ro(
                     entry, (prev_ascii.to_u32() << 8u32) | cur_ascii.to_u32(), (prev_orig_gid.to_u32() << 16u32) | cur_gid.to_u32(),
@@ -7920,7 +8349,7 @@ pub fn FontRegistry.measure_text(
         return total
     }
     let s14 = std14_by_id(if font_id < 14 { font_id } else { 0u32 })
-    let n = text.len()
+    let n = str_len(text)
     let pos: u64 = 0
     while pos < n {
         let (cp, next_pos) = font_next_utf8_cp(text, pos)
@@ -8096,7 +8525,7 @@ priv fn font_intern_to_unicode_seq(mut entry: RegisteredTtf, move text: str) -> 
 
 priv fn font_assign_subset_orig_gid_seq(mut entry: RegisteredTtf, orig_gid: u16, text: str) -> u16 {
     let (cp0, next_pos) = font_next_utf8_cp(text, 0)
-    if next_pos >= text.len() {
+    if next_pos >= str_len(text) {
         return font_assign_subset_orig_gid(mut entry, orig_gid, cp0)
     }
     let idx = font_intern_to_unicode_seq(mut entry, move text.clone())
@@ -8122,6 +8551,8 @@ priv fn font_emit_p2_marks(
         let raw_m = ttf_glyph_advance_1000(reg.ttfs[idx].ttf, og).to_f64()
         let target_x = if items[m].has_gpos {
             items[m].x_off_1000.to_f64()
+        } else if !reg.ttfs[idx].ttf.gpos_mark_refs.is_empty() {
+            (if (items[m].feat_mask & 0x80u8) != 0u8 { 0.0 } else { base_adv }) + items[m].x_off_1000.to_f64()
         } else if ttf_glyph_bbox_x_center_1000(reg.ttfs[idx].ttf, og) is .Some(mcx) {
             if raw_m == 0.0 && mcx < 0.0 {
                 // Zero-advance mark whose glyph outline hangs left of x=0 (e.g. Devanagari
@@ -8137,10 +8568,15 @@ priv fn font_emit_p2_marks(
             (base_adv - raw_m) * 0.5
         }
         let vis_sub = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], og, 0u32, 0xFFFFu16)
-        mark_y_tmp.push((((pen_1000 + target_x) / 1000.0) * eff_font_size).to_f32())
-        mark_y_tmp.push(((items[m].y_off_1000.to_f64() / 1000.0) * eff_font_size).to_f32())
-        mark_y_tmp.push(vis_sub.to_f32())
+        font_push_mark_triple(mut mark_y_tmp, pen_1000 + target_x, items[m].y_off_1000.to_f64(), eff_font_size, vis_sub)
     }
+}
+
+@inline(never)
+priv fn font_push_mark_triple(mut mark_y_tmp: Vec<f32>, x_1000: f64, y_1000: f64, eff_font_size: f64, gid: u16) -> () {
+    vpush_f32(mut mark_y_tmp, ((x_1000 / 1000.0) * eff_font_size).to_f32())
+    vpush_f32(mut mark_y_tmp, ((y_1000 / 1000.0) * eff_font_size).to_f32())
+    vpush_f32(mut mark_y_tmp, gid.to_f32())
 }
 
 priv fn font_emit_p1_base(
@@ -8178,22 +8614,22 @@ priv fn font_emit_p1_base(
         for mi in 0..pb_marks.len() {
             let ig = font_assign_subset_orig_gid_w(mut entry, 0xFFFFu16, pb_marks[mi], 0xFFFFu16)
             pool.push_gid(ig)
-            p1_kerns.push((-ls_1000).to_f32())
+            vpush_f32(mut p1_kerns, (-ls_1000).to_f32())
             if ls_1000 != 0.0 { any_p1_k = true }
         }
         pool.push_gid(base_sub)
-        p1_kerns.push(trail_k.to_f32())
+        vpush_f32(mut p1_kerns, trail_k.to_f32())
     } else {
         // With letter-spacing (Tc), pull the pen back before each zero-width mark glyph, not after
         // it: the mark's text then sits right at the end of its base (pdftotext keeps "के" one
         // word instead of reading "क ेट"). The glyphs after the marks land where they did.
         let nm = pb_marks.len()
         pool.push_gid(base_sub)
-        p1_kerns.push(if nm > 0 { (-ls_1000).to_f32() } else { 0.0f32 })
+        vpush_f32(mut p1_kerns, if nm > 0 { (-ls_1000).to_f32() } else { 0.0f32 })
         for mi in 0..nm {
             let ig = font_assign_subset_orig_gid_w(mut entry, 0xFFFFu16, pb_marks[mi], 0xFFFFu16)
             pool.push_gid(ig)
-            p1_kerns.push(if mi + 1 < nm { (-ls_1000).to_f32() } else { 0.0f32 })
+            vpush_f32(mut p1_kerns, if mi + 1 < nm { (-ls_1000).to_f32() } else { 0.0f32 })
             if ls_1000 != 0.0 { any_p1_k = true }
         }
         if trail_k != 0.0 {
@@ -8218,11 +8654,12 @@ pub fn FontRegistry.shape_run(
     word_spacing: f64,
     ligatures: FontLigatures = FontLigatures.Normal,
     numeric: FontNumeric = FontNumeric.Normal,
+    lang_tag: u32 = 0u32,
 ) -> TextRun {
     let pool = TextRunPool.new()
     pool.retain_all_text = true
     let idx = reg.shape_run_into(
-        mut pool, font_id, text, font_size, color, x, y, letter_spacing, word_spacing, true, ligatures, numeric
+        mut pool, font_id, text, font_size, color, x, y, letter_spacing, word_spacing, true, ligatures, numeric, lang_tag
     )
     let out = pool.materialize(idx.to_u64())
     out.x = x
@@ -8244,6 +8681,7 @@ pub fn FontRegistry.shape_run_into(
     snap_y: bool,
     ligatures: FontLigatures = FontLigatures.Normal,
     numeric: FontNumeric = FontNumeric.Normal,
+    lang_tag: u32 = 0u32,
 ) -> u32 {
     let gid_start = pool.gid_count.to_u32()
     let kern_start_raw = pool.kern_count.to_u32()
@@ -8267,7 +8705,7 @@ pub fn FontRegistry.shape_run_into(
         let needs_calt = ttf_text_needs_calt(reg.ttfs[idx].ttf, text, allow_calt)
         let has_kern = reg.ttfs[idx].ttf.has_kern
         let tabular = ttf_numeric_active(reg.ttfs[idx].ttf, numeric)
-        let n = text.len()
+        let n = str_len(text)
         // Ultra-fast batch-chunk ASCII loop BEFORE font_needs_complex_shaping (printable ASCII is never complex!)
         let did_fast_ascii = false
         if !has_kern && !allow_liga && !needs_calt && !tabular && word_spacing == 0.0 && ligatures.enabled(letter_spacing) && n > 0 {
@@ -8300,7 +8738,7 @@ pub fn FontRegistry.shape_run_into(
             //   are absorbed into width-adjusted alias GIDs (/W + hmtx) -> ZERO phantom intra-word spaces!
             // - Pass 2 (mark_y_tmp triples [dx_pt, dy_pt, silent_gid_f32]): sparse positioned visible marks
             //   & silent connectors (and cursive-shifted Nastaliq bases!) using silent alias GIDs. 0.0000 MAE!
-            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), numeric, allow_calt)
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), numeric, allow_calt, lang_tag)
             let ni = items.len()
             let upem_f = reg.ttfs[idx].ttf.units_per_em.to_f64()
             let ls_1000 = if eff_font_size > 0.0 { letter_spacing * 1000.0 / eff_font_size } else { 0.0 }
@@ -8332,14 +8770,12 @@ pub fn FontRegistry.shape_run_into(
                     if ucp != 0u32 && ucp != 0xE000u32 {
                         let ig = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], 0xFFFFu16, ucp, 0xFFFFu16)
                         pool.push_gid(ig)
-                        p1_kerns.push((-ls_1000).to_f32())
+                        vpush_f32(mut p1_kerns, (-ls_1000).to_f32())
                         if ls_1000 != 0.0 { any_p1_k = true }
                     }
                     if items[i].orig_gid != 0xFFFFu16 {
                         let vg = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], items[i].orig_gid, 0u32, 0xFFFFu16)
-                        mark_y_tmp.push((((pen_1000 + items[i].x_off_1000.to_f64()) / 1000.0) * eff_font_size).to_f32())
-                        mark_y_tmp.push(((items[i].y_off_1000.to_f64() / 1000.0) * eff_font_size).to_f32())
-                        mark_y_tmp.push(vg.to_f32())
+                        font_push_mark_triple(mut mark_y_tmp, pen_1000 + items[i].x_off_1000.to_f64(), items[i].y_off_1000.to_f64(), eff_font_size, vg)
                     }
                     i += 1
                     continue
@@ -8359,9 +8795,10 @@ pub fn FontRegistry.shape_run_into(
                 while m_end < ni && items[m_end].is_mark { m_end += 1 }
                 let is_rtl_cl = (items[i].feat_mask & 0x80u8) != 0u8
                 let has_curs_adv = items[i].x_adv_raw >= 0 && upem_f > 0.0
+                let has_exact_adv = upem_f > 0.0 && (has_curs_adv || upem_f != 1000.0)
                 let base_raw_adv = if has_curs_adv { items[i].x_adv_raw.to_f64() } else { ttf_glyph_advance_raw(reg.ttfs[idx].ttf, items[i].orig_gid).to_f64() }
                 let hmtx_adv_1000 = ttf_glyph_advance_1000(reg.ttfs[idx].ttf, items[i].orig_gid).to_f64()
-                let base_adv = if has_curs_adv { (items[i].x_adv_raw.to_f64() * 1000.0) / upem_f } else { hmtx_adv_1000 }
+                let base_adv = if has_exact_adv { (base_raw_adv * 1000.0) / upem_f } else { hmtx_adv_1000 }
                 let is_silent_conn = items[i].to_uni_cp == 0u32 || items[i].to_uni_cp == 0xE000u32
 
                 if is_silent_conn {
@@ -8369,33 +8806,31 @@ pub fn FontRegistry.shape_run_into(
                     width += (pk / 1000.0) * eff_font_size
                     if items[i].orig_gid != 0xFFFFu16 {
                         let sg = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], items[i].orig_gid, 0u32, 0xFFFFu16)
-                        mark_y_tmp.push((((pen_1000 + items[i].x_off_1000.to_f64()) / 1000.0) * eff_font_size).to_f32())
-                        mark_y_tmp.push(((items[i].y_off_1000.to_f64() / 1000.0) * eff_font_size).to_f32())
-                        mark_y_tmp.push(sg.to_f32())
+                        font_push_mark_triple(mut mark_y_tmp, pen_1000 + items[i].x_off_1000.to_f64(), items[i].y_off_1000.to_f64(), eff_font_size, sg)
                     }
                     if is_rtl_cl {
                         let m = m_end
                         while m > i + 1 {
                             m -= 1
                             let ucp = items[m].to_uni_cp
-                            if ucp != 0u32 && ucp != 0xE000u32 { next_rtl_marks.push(ucp) }
+                            if ucp != 0u32 && ucp != 0xE000u32 { vpush_u32(mut next_rtl_marks, ucp) }
                         }
                     } else if has_pb {
                         for m in (i + 1)..m_end {
                             let ucp = items[m].to_uni_cp
-                            if ucp != 0u32 && ucp != 0xE000u32 { pb_marks.push(ucp) }
+                            if ucp != 0u32 && ucp != 0xE000u32 { vpush_u32(mut pb_marks, ucp) }
                         }
                     }
                     font_emit_p2_marks(mut reg, idx, items.view_of(), i + 1, m_end, pen_1000, base_adv, eff_font_size, mut mark_y_tmp)
                     let conn_adv = pk + base_adv + ls_1000
                     if has_pb {
                         pb_extra_1000 += conn_adv
-                        if items[i].group_cont || has_curs_adv { pb_exact = true }
+                        if items[i].group_cont || has_exact_adv { pb_exact = true }
                     } else if base_adv > 0.0 {
                         let sp_w = std.f64.round(base_adv).to_u16()
                         let sp_sub = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], 0xFFFFu16, 0u32, sp_w)
                         pool.push_gid(sp_sub)
-                        p1_kerns.push(0.0f32)
+                        vpush_f32(mut p1_kerns, 0.0f32)
                     }
                     pen_1000 += base_adv + ls_1000
                     width += base_raw_adv * adv_k + letter_spacing
@@ -8442,14 +8877,12 @@ pub fn FontRegistry.shape_run_into(
                     // Cursive-shifted base (e.g. Nastaliq): draw visible glyph in Pass 2 at exact (x, y),
                     // emit empty-outline spacer in Pass 1 carrying logical Unicode + cursive advance!
                     let bg_vis = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], items[i].orig_gid, 0u32, 0xFFFFu16)
-                    mark_y_tmp.push((((pen_1000 + items[i].x_off_1000.to_f64()) / 1000.0) * eff_font_size).to_f32())
-                    mark_y_tmp.push(((items[i].y_off_1000.to_f64() / 1000.0) * eff_font_size).to_f32())
-                    mark_y_tmp.push(bg_vis.to_f32())
+                    font_push_mark_triple(mut mark_y_tmp, pen_1000 + items[i].x_off_1000.to_f64(), items[i].y_off_1000.to_f64(), eff_font_size, bg_vis)
                     pb_orig = 0xFFFFu16
                     pb_adv_1000 = 0i32
                     pb_extra_1000 = base_adv
                     pb_exact = true
-                } else if has_curs_adv {
+                } else if has_exact_adv {
                     pb_orig = items[i].orig_gid
                     pb_adv_1000 = hmtx_adv_1000.to_i32()
                     pb_extra_1000 = base_adv - hmtx_adv_1000
@@ -8462,18 +8895,18 @@ pub fn FontRegistry.shape_run_into(
                 }
 
                 if is_rtl_cl {
-                    for nm in 0..next_rtl_marks.len() { pb_marks.push(next_rtl_marks[nm]) }
+                    for nm in 0..next_rtl_marks.len() { vpush_u32(mut pb_marks, next_rtl_marks[nm]) }
                     next_rtl_marks.truncate(0)
                     let m = m_end
                     while m > i + 1 {
                         m -= 1
                         let ucp = items[m].to_uni_cp
-                        if ucp != 0u32 && ucp != 0xE000u32 { pb_marks.push(ucp) }
+                        if ucp != 0u32 && ucp != 0xE000u32 { vpush_u32(mut pb_marks, ucp) }
                     }
                 } else {
                     for m in (i + 1)..m_end {
                         let ucp = items[m].to_uni_cp
-                        if ucp != 0u32 && ucp != 0xE000u32 { pb_marks.push(ucp) }
+                        if ucp != 0u32 && ucp != 0xE000u32 { vpush_u32(mut pb_marks, ucp) }
                     }
                 }
 
@@ -8497,7 +8930,7 @@ pub fn FontRegistry.shape_run_into(
             for nm in 0..next_rtl_marks.len() {
                 let ig = font_assign_subset_orig_gid_w(mut reg.ttfs[idx], 0xFFFFu16, next_rtl_marks[nm], 0xFFFFu16)
                 pool.push_gid(ig)
-                p1_kerns.push((-ls_1000).to_f32())
+                vpush_f32(mut p1_kerns, (-ls_1000).to_f32())
                 if ls_1000 != 0.0 { any_p1_k = true }
             }
             if any_p1_k {
@@ -8529,6 +8962,7 @@ pub fn FontRegistry.shape_run_into(
                 std.f64.floor((letter_spacing / 0.75) * 65536.0) * (0.75 / 65536.0) - letter_spacing
             } else { 0.0 }
             let hb_drift_pt = 0.0
+            let locl_ls = ttf_cjk_locl_lookups(reg.ttfs[idx].ttf, lang_tag)
             let bytes: [u8] = text
             font_set_ascii_advances(mut reg.ttfs[idx], eff_font_size, subpixel)
             let quick = eff_font_size > 0.0 && (!has_kern || !reg.ttfs[idx].ascii_kern.is_empty())
@@ -8618,6 +9052,9 @@ pub fn FontRegistry.shape_run_into(
                     cur_orig_gid = ttf_numeric_gid(reg.ttfs[idx].ttf, cp, g1, numeric)
                     if cur_orig_gid != g1 { cur_ascii = 0u8 }
                 }
+                if !is_pa && !locl_ls.is_empty() && cp >= 0x2E80u32 {
+                    cur_orig_gid = ttf_apply_single_subst_lookups(reg.ttfs[idx].ttf, locl_ls.view_of(), cur_orig_gid)
+                }
                 if cur_orig_gid == 0u16 {
                     reg.record_missing_cp(cp)
                 }
@@ -8662,8 +9099,15 @@ pub fn FontRegistry.shape_run_into(
                     (cur_adv.to_f64() / 1000.0) * eff_font_size
                 }
                 let advance = if subpixel { drawn } else { ttf_glyph_advance_raw(reg.ttfs[idx].ttf, cur_orig_gid).to_f64() * adv_k }
-                if subpixel || (space != 0.0 && eff_font_size > 0.0) {
-                    let correction = (drawn + space) * 1000.0 / eff_font_size - cur_adv.to_f64()
+                let exact_res = if !subpixel && cur_ascii == 0u8 && hb_upem_i > 0i64 && hb_upem_i != 1000i64 {
+                    (ttf_glyph_advance_raw(reg.ttfs[idx].ttf, cur_orig_gid).to_f64() * 1000.0) / hb_upem_f - cur_adv.to_f64()
+                } else { 0.0 }
+                if subpixel || (space != 0.0 && eff_font_size > 0.0) || std.f64.abs(exact_res) > 0.001 {
+                    let correction = if subpixel || (space != 0.0 && eff_font_size > 0.0) {
+                        (drawn + space) * 1000.0 / eff_font_size - cur_adv.to_f64()
+                    } else {
+                        exact_res
+                    }
                     if !has_any_kern {
                         for _ in 0..glyph_count { pool.push_kern(0.0f32) }
                         has_any_kern = true
@@ -8691,7 +9135,7 @@ pub fn FontRegistry.shape_run_into(
         reg.std14_used[sid.to_u64()] = true
         let s14 = std14_by_id(sid)
         let check_missing = sid < 12
-        let n = text.len()
+        let n = str_len(text)
         let pos: u64 = 0
         while pos < n {
             let (cp, next_pos) = font_next_utf8_cp(text, pos)
@@ -8816,7 +9260,7 @@ pub fn FontRegistry.finalize_resources_ex(reg: FontRegistry, allow_std14_fallbac
             })
         }
 
-        let base_ps = if !entry.ttf.ps_name.is_empty() {
+        let base_ps = if !str_empty(entry.ttf.ps_name) {
             font_sanitize_ps_name(entry.ttf.ps_name)
         } else {
             font_sanitize_ps_name(entry.family_orig)

@@ -80,10 +80,12 @@ priv struct PageBuilder {
 // avoids inlining 624-byte stack slots and buf_grow_val(624) across 350+ sites.
 // ============================================================================
 
+@inline(never)
 pub fn cmd_push(mut cmds: Vec<DrawCommand>, move c: DrawCommand) -> () {
     cmds.push(move c)
 }
 
+@inline(never)
 pub fn cmd_append(mut dst: Vec<DrawCommand>, move src: Vec<DrawCommand>) -> () {
     for c in move src {
         cmd_push(mut dst, move c)
@@ -104,38 +106,47 @@ priv fn cmds_pop_tail(mut cmds: Vec<DrawCommand>, start_idx: u64) -> Vec<DrawCom
     out
 }
 
+@inline(never)
 pub fn cmd_save(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.SaveState)
 }
 
+@inline(never)
 pub fn cmd_restore(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.RestoreState)
 }
 
+@inline(never)
 pub fn cmd_begin_figure(mut cmds: Vec<DrawCommand>, tag_id: u32) -> () {
     cmd_push(mut cmds, DrawCommand.BeginFigure { tag_id })
 }
 
+@inline(never)
 pub fn cmd_end_figure(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.EndFigure)
 }
 
+@inline(never)
 pub fn cmd_begin_opacity(mut cmds: Vec<DrawCommand>, alpha: f64) -> () {
     cmd_push(mut cmds, DrawCommand.BeginOpacityGroup { alpha })
 }
 
+@inline(never)
 pub fn cmd_end_opacity(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.EndOpacityGroup)
 }
 
+@inline(never)
 pub fn cmd_begin_blend(mut cmds: Vec<DrawCommand>, alpha: f64, blend_mode: BlendMode) -> () {
     cmd_push(mut cmds, DrawCommand.BeginBlendGroup { alpha, blend_mode })
 }
 
+@inline(never)
 pub fn cmd_end_blend(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.EndBlendGroup)
 }
 
+@inline(never)
 pub fn cmd_begin_soft_mask(mut cmds: Vec<DrawCommand>, is_alpha: bool, move mask_cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.BeginSoftMask { is_alpha, mask_cmds: move mask_cmds })
 }
@@ -146,117 +157,145 @@ pub fn is_svg_mask(mask_cmds: [DrawCommand]) -> bool {
     !mask_cmds.is_empty() && mask_cmds[0] is DrawCommand.SaveState
 }
 
+@inline(never)
 pub fn cmd_end_soft_mask(mut cmds: Vec<DrawCommand>) -> () {
     cmd_push(mut cmds, DrawCommand.EndSoftMask)
 }
 
+@inline(never)
 pub fn cmd_transform(mut cmds: Vec<DrawCommand>, matrix: Matrix2D) -> () {
     cmd_push(mut cmds, DrawCommand.Transform { matrix })
 }
 
+@inline(never)
 pub fn cmd_save_transform(mut cmds: Vec<DrawCommand>, matrix: Matrix2D) -> () {
     cmd_save(mut cmds)
     cmd_transform(mut cmds, matrix)
 }
 
+@inline(never)
 pub fn cmd_clip_rect(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii) -> () {
     cmd_push(mut cmds, DrawCommand.ClipRect { rect, radii })
 }
 
+@inline(never)
 pub fn cmd_save_clip_rect(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii) -> () {
     cmd_save(mut cmds)
     cmd_clip_rect(mut cmds, rect, radii)
 }
 
+@inline(never)
 pub fn cmd_save_clip_rect_sharp(mut cmds: Vec<DrawCommand>, rect: Rect) -> () {
     cmd_save_clip_rect(mut cmds, rect, CornerRadii.zero())
 }
 
+@inline(never)
 pub fn cmd_clip_path(mut cmds: Vec<DrawCommand>, move ops: Vec<PathOp>, fill_rule: FillRule) -> () {
     cmd_push(mut cmds, DrawCommand.ClipPath { ops: move ops, fill_rule })
 }
 
+@inline(never)
 pub fn cmd_save_clip_path(mut cmds: Vec<DrawCommand>, move ops: Vec<PathOp>, fill_rule: FillRule) -> () {
     cmd_save(mut cmds)
     cmd_clip_path(mut cmds, move ops, fill_rule)
 }
 
+@inline(never)
 pub fn cmd_clip_text(mut cmds: Vec<DrawCommand>, move runs: Vec<TextRun>, outlines: bool = false) -> () {
     cmd_push(mut cmds, DrawCommand.ClipText { runs: move runs, outlines })
 }
 
+@inline(never)
 pub fn cmd_fill_rect(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, color: Color) -> () {
     cmd_push(mut cmds, DrawCommand.FillRect { rect, radii, color })
 }
 
+@inline(never)
 pub fn cmd_fill_rect_sharp(mut cmds: Vec<DrawCommand>, rect: Rect, color: Color) -> () {
     cmd_fill_rect(mut cmds, rect, CornerRadii.zero(), color)
 }
 
+@inline(never)
 pub fn cmd_fill_blurred_rect(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, color: Color, sigma: f64) -> () {
     cmd_push(mut cmds, DrawCommand.FillBlurredRect { rect, radii, color, sigma })
 }
 
+@inline(never)
 pub fn cmd_fill_blurred_inset_rect(mut cmds: Vec<DrawCommand>, pad_rect: Rect, hole: Rect, hole_radii: CornerRadii, outer_rect: Rect, color: Color, sigma: f64) -> () {
     cmd_push(mut cmds, DrawCommand.FillBlurredInsetRect { pad_rect, hole, hole_radii, outer_rect, color, sigma })
 }
 
+@inline(never)
 pub fn cmd_stroke_rect(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, color: Color, width: f64, style: BorderStyle) -> () {
     cmd_push(mut cmds, DrawCommand.StrokeRect { rect, radii, color, width, style })
 }
 
+@inline(never)
 pub fn cmd_fill_linear_gradient(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, move gradient: LinearGradient) -> () {
     cmd_push(mut cmds, DrawCommand.FillLinearGradient { rect, radii, gradient: move gradient })
 }
 
+@inline(never)
 pub fn cmd_fill_radial_gradient(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, move gradient: RadialGradient) -> () {
     cmd_push(mut cmds, DrawCommand.FillRadialGradient { rect, radii, gradient: move gradient })
 }
 
+@inline(never)
 pub fn cmd_fill_conic_gradient(mut cmds: Vec<DrawCommand>, rect: Rect, radii: CornerRadii, move gradient: ConicGradient) -> () {
     cmd_push(mut cmds, DrawCommand.FillConicGradient { rect, radii, gradient: move gradient })
 }
 
+@inline(never)
 pub fn cmd_draw_line(mut cmds: Vec<DrawCommand>, x1: f64, y1: f64, x2: f64, y2: f64, color: Color, width: f64, style: BorderStyle) -> () {
     cmd_push(mut cmds, DrawCommand.DrawLine { x1, y1, x2, y2, color, width, style })
 }
 
+@inline(never)
 pub fn cmd_draw_text_decoration(mut cmds: Vec<DrawCommand>, x1: f64, y1: f64, x2: f64, y2: f64, color: Color, width: f64, style: TextDecorationStyle) -> () {
     cmd_push(mut cmds, DrawCommand.DrawTextDecoration { x1, y1, x2, y2, color, width, style })
 }
 
+@inline(never)
 pub fn cmd_draw_path(mut cmds: Vec<DrawCommand>, move path: VectorPath) -> () {
     cmd_push(mut cmds, DrawCommand.DrawPath { path: move path })
 }
 
+@inline(never)
 pub fn cmd_draw_text(mut cmds: Vec<DrawCommand>, move run: TextRun) -> () {
     cmd_push(mut cmds, DrawCommand.DrawText { run: move run })
 }
 
+@inline(never)
 pub fn cmd_draw_image(mut cmds: Vec<DrawCommand>, image_id: u32, rect: Rect) -> () {
     cmd_push(mut cmds, DrawCommand.DrawImage { image_id, rect })
 }
 
+@inline(never)
 pub fn path_push(mut ops: Vec<PathOp>, op: PathOp) -> () {
     ops.push(op)
 }
 
+@inline(never)
 pub fn path_move_to(mut ops: Vec<PathOp>, x: f64, y: f64) -> () {
     path_push(mut ops, PathOp.MoveTo { x, y })
 }
 
+@inline(never)
 pub fn path_line_to(mut ops: Vec<PathOp>, x: f64, y: f64) -> () {
     path_push(mut ops, PathOp.LineTo { x, y })
 }
 
+@inline(never)
 pub fn path_curve_to(mut ops: Vec<PathOp>, x1: f64, y1: f64, x2: f64, y2: f64, x: f64, y: f64) -> () {
     path_push(mut ops, PathOp.CurveTo { x1, y1, x2, y2, x, y })
 }
 
+@inline(never)
 pub fn path_close(mut ops: Vec<PathOp>) -> () {
     path_push(mut ops, PathOp.Close)
 }
 
+@inline(never)
 pub fn path_push_poly(mut ops: Vec<PathOp>, pts: [(f64, f64)]) -> () {
     if pts.is_empty() { return }
     path_move_to(mut ops, pts[0].0, pts[0].1)
@@ -266,12 +305,14 @@ pub fn path_push_poly(mut ops: Vec<PathOp>, pts: [(f64, f64)]) -> () {
     path_close(mut ops)
 }
 
+@inline(never)
 pub fn path_poly_ops(pts: [(f64, f64)]) -> Vec<PathOp> {
     let ops: Vec<PathOp> = Vec.with_capacity<PathOp>(pts.len() + 1u64)
     path_push_poly(mut ops, pts)
     ops
 }
 
+@inline(never)
 pub fn path_push_rect(mut ops: Vec<PathOp>, x0: f64, y0: f64, x1: f64, y1: f64) -> () {
     path_move_to(mut ops, x0, y0)
     path_line_to(mut ops, x1, y0)
@@ -285,12 +326,14 @@ priv fn box_push(mut dst: Vec<LayoutBox>, move b: LayoutBox) -> () {
     dst.push(move b)
 }
 
+@inline(never)
 priv fn box_append(mut dst: Vec<LayoutBox>, move src: Vec<LayoutBox>) -> () {
     for b in move src {
         box_push(mut dst, move b)
     }
 }
 
+@inline(never)
 priv fn vpush_rect(mut v: Vec<Rect>, r: Rect) -> () {
     v.push(r)
 }
@@ -594,25 +637,11 @@ priv fn deg_to_rad(deg: f64) -> f64 {
 }
 
 priv fn sin_f64(x_in: f64) -> f64 {
-    let tau = std.f64.TAU
-    let pi = std.f64.PI
-    let x = std.f64.rem_euclid(x_in + pi, tau) - pi
-    if x > std.f64.HALF_PI {
-        x = pi - x
-    } else if x < -std.f64.HALF_PI {
-        x = -pi - x
-    }
-    let x2 = x * x
-    let x3 = x2 * x
-    let x5 = x3 * x2
-    let x7 = x5 * x2
-    let x9 = x7 * x2
-    let x11 = x9 * x2
-    x - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0 + x9 / 362880.0 - x11 / 39916800.0
+    std.f64.sin(x_in)
 }
 
 priv fn cos_f64(x: f64) -> f64 {
-    sin_f64(x + std.f64.HALF_PI)
+    std.f64.cos(x)
 }
 
 priv fn tan_f64(x: f64) -> f64 {
@@ -825,6 +854,7 @@ pub fn resolve_page_geometry(
     resolve_named_page_geometry(sheet, options, page_index, "", false)
 }
 
+@inline(never)
 priv fn new_page_builder_named(
     sheet: Stylesheet,
     options: RenderOptions,
@@ -889,6 +919,7 @@ priv fn pages_are_alike(sheet: Stylesheet) -> bool {
     true
 }
 
+@inline(never)
 priv fn Paginator.new(
     sheet: Stylesheet,
     options: RenderOptions,
@@ -1089,6 +1120,7 @@ priv fn page_side_clip(pb: PageBuilder) -> Rect {
 // Fixed boxes use page-area coordinates. F-POS-3: Auto-z fixed boxes are prepended
 // before normal-flow boxes so they still paint above normal flow (via zero_pos_layers)
 // while stacking below later DOM `z-index: 0` stacking contexts, matching Blink.
+@inline(never)
 priv fn append_fixed_boxes(
     mut boxes: Vec<LayoutBox>,
     fixed_boxes: [LayoutBox],
@@ -1373,6 +1405,7 @@ priv fn hrect_flush(mut p: Paginator, mut r: HRectRun, ph: f64) -> () {
     r.active = false
 }
 
+@inline(never)
 priv fn hrect_push(mut p: Paginator, mut r: HRectRun, x: f64, y: f64, x2: f64, h: f64, col: Color, ph: f64) -> () {
     if x2 <= x || h <= 0.0 {
         return
@@ -1976,10 +2009,12 @@ priv fn Paginator.page_origin_y(p: Paginator) -> f64 {
     p.pages[p.cur_page.to_u64()].content_y
 }
 
+@inline(never)
 priv fn Paginator.push_page(mut p: Paginator, move pb: PageBuilder) -> () {
     p.pages.push(move pb)
 }
 
+@inline(never)
 priv fn Paginator.push_page_box(mut p: Paginator, page_idx: u32, move b: LayoutBox) -> () {
     box_push(mut p.pages[page_idx.to_u64()].boxes, move b)
 }
@@ -2008,7 +2043,7 @@ priv fn Paginator.advance_page_with_name(mut p: Paginator, page_name: str) -> ()
         p.cursor_y = p.continuation_top
         return
     }
-    let next_grp = if page_name == p.cur_page_name { p.page_group_index + 1u32 } else { 0u32 }
+    let next_grp = if str_eq(page_name, p.cur_page_name) { p.page_group_index + 1u32 } else { 0u32 }
     let is_new_page = next_idx.to_u64() == p.pages.len()
     if is_new_page {
         // Page rules select by name, side and first page, so later pages repeat (unless :nth() is used).
@@ -2016,7 +2051,7 @@ priv fn Paginator.advance_page_with_name(mut p: Paginator, page_name: str) -> ()
             if pr.has_nth { break true }
         } else { false }
         let side = (next_idx % 2u32).to_u64()
-        if !has_nth_rule && p.page_templates[side] is .Some(t) && t.page_name == page_name {
+        if !has_nth_rule && p.page_templates[side] is .Some(t) && str_eq(t.page_name, page_name) {
             p.push_page(t.clone())
         } else {
             let pb = new_page_builder_named(p.sheet, p.options, next_idx, page_name, false, p.root_dir, p.pages[0].print_scale, next_grp)
@@ -2268,6 +2303,7 @@ priv fn Paginator.drain_deferred_footnotes(mut p: Paginator) -> () {
     p.attach_footnote_ids_to_page(batch.view_of(), page_idx, true)
 }
 
+@inline(never)
 priv fn apply_footnote_renumbers(
     mut run_pool: TextRunPool,
     renumbers: [(u32, str)],
@@ -2450,13 +2486,14 @@ priv fn Paginator.next_page_room(p: Paginator) -> (f64, f64, f64) {
     (narrower, next.fragment_h - held, next.fragment_h / lines - held)
 }
 
+@inline(never)
 priv fn Paginator.advance_page(mut p: Paginator) -> () {
     let nm = p.cur_page_name.clone()
     p.advance_page_with_name(nm)
 }
 
 priv fn Paginator.switch_page_name(mut p: Paginator, target_name: str) -> () {
-    if target_name == p.cur_page_name {
+    if str_eq(target_name, p.cur_page_name) {
         return
     }
     if p.page_is_empty || !p.cur_page_committed {
@@ -2507,6 +2544,7 @@ priv fn Paginator.switch_page_name(mut p: Paginator, target_name: str) -> () {
     }
 }
 
+@inline(never)
 priv fn Paginator.ensure_page_for_side(mut p: Paginator, brk: BreakValue) -> () {
     // Match Chromium Blink (fragmentation_utils.cc IsForcedBreakValue):
     // left / right / recto / verso act as forced page breaks without inserting
@@ -2556,6 +2594,7 @@ priv const MAX_FILTER_DRAW_CMDS: u64 = 512
 priv const MAX_PAGE_FILTER_CMDS: u64 = 4096
 
 // Returns true if truncated at max_bytes so callers stop appending subsequent tokens.
+@inline(never)
 priv fn push_capped_bytes(mut dst: std.bytes.Bytes, src: str, max_bytes: u64) -> bool {
     if dst.len() >= max_bytes {
         return !src.is_empty()
@@ -2569,7 +2608,7 @@ priv fn push_capped_bytes(mut dst: std.bytes.Bytes, src: str, max_bytes: u64) ->
         return false
     }
     let cut = rem
-    while cut > 0 && (src.byte(cut) & 0xC0u8) == 0x80u8 {
+    while cut > 0 && (str_byte(src, cut) & 0xC0u8) == 0x80u8 {
         cut -= 1
     }
     if cut > 0 {
@@ -2610,20 +2649,20 @@ priv fn record_box_string_sets(mut p: Paginator, b: LayoutBox, page_index: u32, 
         for ti in 0..op.content.len() {
             let truncated = match op.content[ti] {
                 ContentToken.Text { value } => {
-                    if value == "__content__" {
+                    if str_eq(value, "__content__") {
                         push_capped_bytes(mut val_buf, box_txt, MAX_STRING_SET_LEN)
-                    } else if value == "__content_before__" {
+                    } else if str_eq(value, "__content_before__") {
                         push_capped_bytes(mut val_buf, before_txt, MAX_STRING_SET_LEN)
-                    } else if value == "__content_after__" {
+                    } else if str_eq(value, "__content_after__") {
                         push_capped_bytes(mut val_buf, after_txt, MAX_STRING_SET_LEN)
-                    } else if value == "__content_first_letter__" {
+                    } else if str_eq(value, "__content_first_letter__") {
                         push_capped_bytes(mut val_buf, first_letter_str(box_txt), MAX_STRING_SET_LEN)
                     } else {
                         push_capped_bytes(mut val_buf, value, MAX_STRING_SET_LEN)
                     }
                 }
                 ContentToken.StringRef { name, .. } => {
-                    if name == "content" || name == "content()" || name == "text" {
+                    if packed_str_has(";content;content();text;", name) {
                         push_capped_bytes(mut val_buf, box_txt, MAX_STRING_SET_LEN)
                     } else if str_pairs_get(p.pages[pg_u].string_last.view_of(), name) is .Some(prev) {
                         push_capped_bytes(mut val_buf, prev, MAX_STRING_SET_LEN)
@@ -2632,7 +2671,7 @@ priv fn record_box_string_sets(mut p: Paginator, b: LayoutBox, page_index: u32, 
                     }
                 }
                 ContentToken.Attr { name } => {
-                    if name == "content" || name == "text" {
+                    if str_eq(name, "content") || str_eq(name, "text") {
                         push_capped_bytes(mut val_buf, box_txt, MAX_STRING_SET_LEN)
                     } else {
                         false
@@ -2640,7 +2679,7 @@ priv fn record_box_string_sets(mut p: Paginator, b: LayoutBox, page_index: u32, 
                 }
                 ContentToken.CounterPage => push_capped_bytes(mut val_buf, std.text.show(page_index + 1u32), MAX_STRING_SET_LEN)
                 ContentToken.Counter { name, style } | ContentToken.Counters { name, style, .. } => {
-                    if name == "page" {
+                    if str_eq(name, "page") {
                         push_capped_bytes(mut val_buf, format_counter_value(style, (page_index + 1u32).to_i32()), MAX_STRING_SET_LEN)
                     } else {
                         false
@@ -2810,6 +2849,7 @@ priv fn record_measured_box(mut p: Paginator, b: LayoutBox, page_index: u32, x_o
     record_measured_place(mut p, measured_slot(b, p.edge_pool), page_index, p.pages[page_index.to_u64()].content_x + x_offset + b.rect.x, y_pos)
 }
 
+@inline(never)
 priv fn record_box_own_metadata(mut p: Paginator, b: LayoutBox, page_index: u32, y_pos: f64) -> () {
     record_box_string_sets(mut p, b, page_index, y_pos)
     if b.extra_id != BOX_EXTRA_NONE {
@@ -2861,6 +2901,7 @@ priv fn is_out_of_flow_anchor(b: LayoutBox, style_pool: StylePool) -> bool {
         && b.style_id == style_pool.minimal_line_style_id
 }
 
+@inline(never)
 priv fn effective_start_page_name(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, depth: u32) -> str {
     let sid = b.style_id.to_u64()
     let own = style_pool.styles[sid].page_name
@@ -3043,7 +3084,7 @@ priv fn subtree_has_forced_break_depth(b: LayoutBox, style_pool: StylePool, pare
     }
     let cur_pn = parent_page_name
     if st.float == FloatKind.None && b.kind != BoxKind.TextLine && b.kind != BoxKind.Inline {
-        if st.page_name != parent_page_name {
+        if !str_eq(st.page_name, parent_page_name) {
             return true
         }
         cur_pn = st.page_name
@@ -3069,6 +3110,7 @@ priv fn is_table_box(kind: BoxKind) -> bool {
     kind == BoxKind.Table
 }
 
+@inline(never)
 priv fn is_atomic_kind(kind: BoxKind) -> bool {
     kind == BoxKind.TextLine
         || kind == BoxKind.Image
@@ -3099,6 +3141,7 @@ priv const FIT_SLACK: f64 = 0.02
 
 // Whether no more than the leading edges of the box fits in `avail`: neither its first lines
 // nor any part of the first box inside. Breaking there would leave an empty edge behind.
+@inline(never)
 priv fn starts_too_late(b: LayoutBox, avail: f64, style_pool: StylePool, edge_pool: EdgePool, depth: u32) -> bool {
     if b.rect.h <= avail + FIT_SLACK || depth >= MAX_PAGINATE_DEPTH { return false }
     // The page is already full.
@@ -3211,6 +3254,7 @@ priv fn is_out_of_flow(b: LayoutBox, style_pool: StylePool) -> bool {
 }
 
 // Whether the box has a place inside where a page can break: between lines or between boxes.
+@inline(never)
 priv fn can_break_inside(b: LayoutBox, style_pool: StylePool, depth: u32) -> bool {
     let st = style_pool.styles[b.style_id.to_u64()]
     if b.children.is_empty() || b.kind == BoxKind.TableRow || b.kind == BoxKind.Grid || has_definite_block_size(st)
@@ -3672,6 +3716,7 @@ priv fn clone_shell_box(
     out
 }
 
+@inline(never)
 priv fn has_visible_chrome(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, extras: [LayoutExtra]) -> bool {
     let sid = b.style_id.to_u64()
     let st = style_pool.styles[sid]
@@ -3761,6 +3806,7 @@ priv fn Paginator.place_atomic(mut p: Paginator, move box: LayoutBox, x_offset: 
 // The block-end of a box's in-flow content, overflow included: its border box, extended by the
 // in-flow children that overflow it when it does not clip them (a set-height box whose text runs
 // past its end, nested at any depth). Chrome fragments that overflow onto the next pages too.
+@inline(never)
 priv fn inflow_overflow_bottom(b: LayoutBox, style_pool: StylePool, depth: u32) -> f64 {
     let bottom = b.rect.y + f64_max(0.0, b.rect.h)
     if depth >= 16u32 || b.kind == BoxKind.TextLine || b.kind == BoxKind.Inline || is_table_box(b.kind) {
@@ -3781,6 +3827,7 @@ priv fn inflow_overflow_bottom(b: LayoutBox, style_pool: StylePool, depth: u32) 
 
 // A box whose overflowing content fragments (Chrome): an in-flow, non-clipping block container.
 // Floats, inline-blocks, replaced boxes, tables and transformed boxes are monolithic.
+@inline(never)
 priv fn overflow_fragmentable(b: LayoutBox, style_pool: StylePool) -> bool {
     let sid = b.style_id.to_u64()
     if sid >= style_pool.styles.len() {
@@ -3797,6 +3844,7 @@ priv fn overflow_fragmentable(b: LayoutBox, style_pool: StylePool) -> bool {
 }
 
 // Where the first line of a box ends (its first in-flow descendant line), or its own end.
+@inline(never)
 priv fn first_line_bottom(b: LayoutBox, style_pool: StylePool, depth: u32) -> f64 {
     if b.kind == BoxKind.TextLine || depth >= 16u32 {
         return b.rect.y + b.rect.h
@@ -4181,7 +4229,7 @@ priv fn Paginator.next_page_widths(p: Paginator) -> Vec<f64> {
     if p.pages_alike { return widths }
     for name in [p.cur_page_name.clone(), ""] {
         for n in 1u32..3u32 {
-            let group_page = if name == p.cur_page_name { p.page_group_index + n } else { 0u32 }
+            let group_page = if str_eq(name, p.cur_page_name) { p.page_group_index + n } else { 0u32 }
             let next = new_page_builder_named(p.sheet, p.options, p.cur_page + n, name, false, p.root_dir, cur.print_scale, group_page)
             widths.push(next.content_w)
         }
@@ -4485,6 +4533,7 @@ priv fn box_needs_fragment_wrapper(box: LayoutBox, style_pool: StylePool, extras
         || st.overflow_y != Overflow.Visible
 }
 
+@inline(never)
 priv fn box_laid_page_w(b: LayoutBox, extras: [LayoutExtra], default_w: f64) -> f64 {
     if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < extras.len() {
         let lpw = extras[b.extra_id.to_u64()].laid_page_w
@@ -5003,6 +5052,7 @@ priv fn step_place_frame(
     .None
 }
 
+@inline(never)
 priv fn place_frame_push(mut frames: Vec<PlaceFrame>, move f: PlaceFrame) -> () {
     frames.push(move f)
 }
@@ -6063,6 +6113,7 @@ priv fn mc_pag_collapse_margins(a: f64, b: f64) -> f64 {
     else { a + b }
 }
 
+@inline(never)
 priv fn mc_pag_can_split_box(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool) -> bool {
     let st = style_pool.styles[b.style_id.to_u64()]
     if st.break_inside == BreakValue.Avoid
@@ -9934,9 +9985,10 @@ pub fn compose_style_transforms(st: ComputedStyle, rect: Rect) -> Matrix2D {
     compose_transforms(ops.view_of(), rect, st.transform_origin)
 }
 
-priv fn push_arc_path_ops(mut ops: Vec<PathOp>, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64) -> () {
+@inline(never)
+pub fn push_arc_path_ops_ex(mut ops: Vec<PathOp>, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64, max_segs: u64) -> () {
     let rmax = f64_max(rx, ry)
-    let segs: u64 = if rmax <= 4.0 { 4u64 } else { 8u64 }
+    let segs: u64 = if rmax <= 4.0 { 4u64 } else if max_segs > 8u64 && rmax > 16.0 { max_segs } else { 8u64 }
     let da = (a1 - a0) / segs.to_f64()
     let q = da * 0.25
     let k = (4.0 / 3.0) * (std.f64.sin(q) / std.f64.cos(q))
@@ -9955,6 +10007,11 @@ priv fn push_arc_path_ops(mut ops: Vec<PathOp>, cx: f64, cy: f64, rx: f64, ry: f
     }
 }
 
+priv fn push_arc_path_ops(mut ops: Vec<PathOp>, cx: f64, cy: f64, rx: f64, ry: f64, a0: f64, a1: f64) -> () {
+    push_arc_path_ops_ex(mut ops, cx, cy, rx, ry, a0, a1, 8u64)
+}
+
+@inline(never)
 priv fn push_rounded_rect_path_ops(mut ops: Vec<PathOp>, rect: Rect, radii: CornerRadii) -> () {
     let x = rect.x
     let y = rect.y
@@ -10710,6 +10767,7 @@ priv fn paint_all_background_layers(
     }
 }
 
+@inline(never)
 priv fn adjust_shadow_radius(r: f64, spread: f64) -> f64 {
     if r <= 0.0 {
         return 0.0
@@ -10868,6 +10926,7 @@ priv fn emit_filled_poly(mut cmds: Vec<DrawCommand>, pts: [(f64, f64)], color: C
     cmd_draw_path(mut cmds, move p)
 }
 
+@inline(never)
 priv fn emit_border_miter_side(
     mut cmds: Vec<DrawCommand>,
     side: BorderSide,
@@ -11553,6 +11612,7 @@ priv enum PaintTask {
     }
 }
 
+@inline(never)
 priv fn box_z_index(b: LayoutBox, extras: [LayoutExtra]) -> i32 {
     if b.extra_id != BOX_EXTRA_NONE {
         let eidx = b.extra_id.to_u64()
@@ -11706,6 +11766,7 @@ priv fn paint_border_image_linear_gradient(
     paint_border_image_slice_piece(mut cmds, Rect { x: paint_r.x + w - br, y: paint_r.y + bt, w: br, h: mh }, w - sx_c, sy_c, w, h - sy_c, a_coef, b_coef, c_coef, big)
 }
 
+@inline(never)
 priv fn is_paint_barrier_style(st: ComputedStyle, z: i32) -> bool {
     let has_clip = !(st.clip_path is ClipPathSpec.None)
     z != Z_INDEX_AUTO
@@ -11956,6 +12017,7 @@ priv fn text_is_covered(
     false
 }
 
+@inline(never)
 priv fn hoisted_push(mut dst: Vec<HoistedBox>, move hb: HoistedBox) -> () {
     dst.push(move hb)
 }
@@ -12546,6 +12608,7 @@ priv fn cge_can_paint(e: CollapsedGridEdge) -> bool {
         && !e.side.color.is_transparent()
 }
 
+@inline(never)
 priv fn cge_style_rank(st: BorderStyle) -> i32 {
     match st {
         BorderStyle.Double => 8
@@ -14759,7 +14822,7 @@ priv fn evaluate_content_tokens(
             ContentToken.CounterPage => push_capped_bytes(mut out_buf, std.text.show(page_num), MAX_STRING_SET_LEN)
             ContentToken.CounterPages => push_capped_bytes(mut out_buf, std.text.show(total_pages), MAX_STRING_SET_LEN)
             ContentToken.Attr { name } => {
-                if name == "title" {
+                if str_eq(name, "title") {
                     push_capped_bytes(mut out_buf, doc_title, MAX_STRING_SET_LEN)
                 } else {
                     false
@@ -14798,16 +14861,16 @@ priv fn evaluate_content_tokens(
                 }
                 if resolved is .Some(sval) {
                     push_capped_bytes(mut out_buf, sval, MAX_STRING_SET_LEN)
-                } else if name == "title" || name == "doctitle" || name == "heading" {
+                } else if packed_str_has(";title;doctitle;heading;", name) {
                     push_capped_bytes(mut out_buf, doc_title, MAX_STRING_SET_LEN)
                 } else {
                     false
                 }
             }
             ContentToken.Counter { name, style } | ContentToken.Counters { name, style, .. } => {
-                if name == "page" {
+                if str_eq(name, "page") {
                     push_capped_bytes(mut out_buf, format_counter_value(style, page_num.to_i32()), MAX_STRING_SET_LEN)
-                } else if name == "pages" {
+                } else if str_eq(name, "pages") {
                     push_capped_bytes(mut out_buf, format_counter_value(style, total_pages.to_i32()), MAX_STRING_SET_LEN)
                 } else {
                     false
@@ -15194,7 +15257,7 @@ priv fn paint_margin_boxes_with_running(
         let y = rect.y + item.inset.top + dy + ascent + lead
         let y_eff = if ttf { blink_snap_px_pt(y) } else { y }
         // The parts hold the text as it was written.
-        let split_tokens = lines.len() == 1u64 && mb.content.len() > 1u64 && ttf && lines[0].word_spacing == 0.0 && item.text == lines[0].text
+        let split_tokens = lines.len() == 1u64 && mb.content.len() > 1u64 && ttf && lines[0].word_spacing == 0.0 && str_eq(item.text, lines[0].text)
         if split_tokens {
             let parts: Vec<str> = []
             let part_ws: Vec<f64> = []
@@ -15313,6 +15376,7 @@ priv fn take_canvas_background(mut p: Paginator, mut root_box: LayoutBox) -> () 
     }
 }
 
+@inline(never)
 priv fn paginate_into_builders_impl(
     move root_box: LayoutBox,
     fixed_boxes: [LayoutBox],
@@ -17369,15 +17433,14 @@ pub fn StreamingPaginatorSession.sync_extra_pseudos(
 
 pub fn StreamingPaginatorSession.prune_svg_decls(mut sess: StreamingPaginatorSession, nodes_len: u64) -> () {
     let min_id = nodes_len.to_u32()
-    if !sess.p.style_pool.svg_node_decls.is_empty() {
-        let old = std.mem.replace(mut sess.p.style_pool.svg_node_decls, Map.new<u32, Vec<(str, str)>>())
-        let kept: Map<u32, Vec<(str, str)>> = Map.new()
+    if !sess.p.style_pool.svg_node_decls_idx.is_empty() {
+        let old_idx = std.mem.replace(mut sess.p.style_pool.svg_node_decls_idx, Map.new<u32, u32>())
+        let old_vals = std.mem.replace(mut sess.p.style_pool.svg_node_decls_vals, [])
         for k in 0u32..min_id {
-            if old.lookup(k) is .Some(v) {
-                kept.insert(k, v.clone())
+            if old_idx.lookup(k) is .Some(vi) {
+                sess.p.style_pool.insert_svg_decls(k, old_vals[vi.to_u64()].clone())
             }
         }
-        sess.p.style_pool.svg_node_decls = move kept
     }
 }
 
@@ -18024,6 +18087,7 @@ pub fn StreamingPaginatorSession.style_trailing(
     css.style_trailing_with_pool(dom, min_node_id, tbody_id, base_elem_index, mut sess.p.style_pool)
 }
 
+@inline(never)
 priv fn sess_scan_box_tag_bounds(
     b: LayoutBox,
     run_pool: TextRunPool,
@@ -18073,22 +18137,37 @@ priv fn sess_scan_boxes_tag_bounds(
     }
 }
 
-priv fn tag_role_keep_for_audit(n: TagNode) -> bool {
-    if n.repeat { return true }
-    match n.role {
-        "Link" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => true
-        "Figure" => n.alt.is_empty()
-        _ => false
+@inline(never)
+priv fn sess_scan_common_tag_bounds(sess: StreamingPaginatorSession, min_id: u32, find_max: bool, mut bound: u32) -> () {
+    sess_scan_boxes_tag_bounds(sess.footers.view_of(), sess.p.run_pool, min_id, find_max, mut bound)
+    sess_scan_boxes_tag_bounds(sess.bottom_captions.view_of(), sess.p.run_pool, min_id, find_max, mut bound)
+    for wi in 0..sess.open_wrappers.len() {
+        sess_scan_boxes_tag_bounds(sess.open_wrappers[wi].trailing_boxes.view_of(), sess.p.run_pool, min_id, find_max, mut bound)
+    }
+    for fi in 0..sess.p.footnotes.len() {
+        if sess.p.footnotes[fi] is .Some(fn_e) {
+            sess_scan_box_tag_bounds(fn_e.box, sess.p.run_pool, min_id, find_max, mut bound, 0u32)
+        }
+    }
+    for ri in 0..sess.p.running_elements.len() {
+        sess_scan_box_tag_bounds(sess.p.running_elements[ri].box, sess.p.run_pool, min_id, find_max, mut bound, 0u32)
     }
 }
 
+priv fn tag_role_keep_for_audit(n: TagNode) -> bool {
+    if n.repeat || packed_str_has(";Link;H1;H2;H3;H4;H5;H6;", n.role) { return true }
+    if str_eq(n.role, "Figure") { return n.alt.is_empty() }
+    false
+}
+
+@inline(never)
 priv fn sess_init_tag_pin(sess: StreamingPaginatorSession, mut tags: TagTree, dom: DomTree, start: u32) -> () {
     let max_pin: u32 = 1u32
     let lim = std.num.min(start.to_u64(), dom.nodes.len())
     for i in 0..lim {
         let tid = dom.nodes[i].pdf_tag_id
         if tid > max_pin { max_pin = tid }
-        if tid > 0u32 && tid.to_u64() < tags.nodes.len() && tags.nodes[tid.to_u64()].role == "Lbl" {
+        if tid > 0u32 && tid.to_u64() < tags.nodes.len() && str_eq(tags.nodes[tid.to_u64()].role, "Lbl") {
             if tid + 1u32 > max_pin { max_pin = tid + 1u32 }
         }
     }
@@ -18098,20 +18177,8 @@ priv fn sess_init_tag_pin(sess: StreamingPaginatorSession, mut tags: TagTree, do
         }
     }
     sess_scan_boxes_tag_bounds(sess.headers.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
-    sess_scan_boxes_tag_bounds(sess.footers.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
     sess_scan_boxes_tag_bounds(sess.fixed_boxes.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
-    sess_scan_boxes_tag_bounds(sess.bottom_captions.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
-    for wi in 0..sess.open_wrappers.len() {
-        sess_scan_boxes_tag_bounds(sess.open_wrappers[wi].trailing_boxes.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
-    }
-    for fi in 0..sess.p.footnotes.len() {
-        if sess.p.footnotes[fi] is .Some(fn_e) {
-            sess_scan_box_tag_bounds(fn_e.box, sess.p.run_pool, 1u32, true, mut max_pin, 0u32)
-        }
-    }
-    for ri in 0..sess.p.running_elements.len() {
-        sess_scan_box_tag_bounds(sess.p.running_elements[ri].box, sess.p.run_pool, 1u32, true, mut max_pin, 0u32)
-    }
+    sess_scan_common_tag_bounds(sess, 1u32, true, mut max_pin)
     let pinned_end = max_pin + 1u32
     while pinned_end.to_u64() < tags.nodes.len() && tags.nodes[pinned_end.to_u64()].parent >= pinned_end {
         pinned_end += 1u32
@@ -18119,6 +18186,7 @@ priv fn sess_init_tag_pin(sess: StreamingPaginatorSession, mut tags: TagTree, do
     tags.init_streaming_pin(pinned_end)
 }
 
+@inline(never)
 priv fn sess_compute_safe_tag_limit(sess: StreamingPaginatorSession, tags: TagTree) -> u32 {
     let base = tags.evicted_base
     let end = tags.logical_len()
@@ -18130,19 +18198,7 @@ priv fn sess_compute_safe_tag_limit(sess: StreamingPaginatorSession, tags: TagTr
         sess_scan_boxes_tag_bounds(sess.p.pages[pg].boxes.view_of(), sess.p.run_pool, base, false, mut safe)
         sess_scan_boxes_tag_bounds(sess.p.pages[pg].footnotes.view_of(), sess.p.run_pool, base, false, mut safe)
     }
-    sess_scan_boxes_tag_bounds(sess.footers.view_of(), sess.p.run_pool, base, false, mut safe)
-    sess_scan_boxes_tag_bounds(sess.bottom_captions.view_of(), sess.p.run_pool, base, false, mut safe)
-    for wi in 0..sess.open_wrappers.len() {
-        sess_scan_boxes_tag_bounds(sess.open_wrappers[wi].trailing_boxes.view_of(), sess.p.run_pool, base, false, mut safe)
-    }
-    for fi in 0..sess.p.footnotes.len() {
-        if sess.p.footnotes[fi] is .Some(fn_e) {
-            sess_scan_box_tag_bounds(fn_e.box, sess.p.run_pool, base, false, mut safe, 0u32)
-        }
-    }
-    for ri in 0..sess.p.running_elements.len() {
-        sess_scan_box_tag_bounds(sess.p.running_elements[ri].box, sess.p.run_pool, base, false, mut safe, 0u32)
-    }
+    sess_scan_common_tag_bounds(sess, base, false, mut safe)
     for li in 0..sess.p.raw_links.len() {
         let tid = sess.p.raw_links[li].tag_id
         if tid >= base && tid < safe { safe = tid }
