@@ -6578,3 +6578,90 @@ test "test_ghsa2_merge_sort_grid_and_z_order" {
     )
     assert out_g.pages.len() >= 120u64 && out_g.pages.len() <= 400u64
 }
+
+test "test_pr329_nested_bottom_padded_box_does_not_strand_empty_top_padding" {
+    let html = """
+    <html><head><style>
+      @page { size: 200pt 100pt; margin: 0; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 35pt">TOP</div>
+      <div style="padding-top: 10pt; padding-bottom: 20pt; background: #eee">
+        <div style="padding-bottom: 10pt"><p>ONE<br>TWO</p></div>
+      </div>
+    </body></html>
+    """
+    let opts = RenderOptions.default()
+    opts.page_width = 200.0
+    opts.page_height = 100.0
+    opts.margin_top = 0.0
+    opts.margin_right = 0.0
+    opts.margin_bottom = 0.0
+    opts.margin_left = 0.0
+    let out = pt_run_paginate(html, opts)
+    // ONE must stay on page 1 (splitting ONE/TWO) instead of stranding empty padding-top on page 1.
+    assert out.pages.len() == 2u64
+    assert pt_page_contains_text(out.pages[0], "ONE")
+    assert pt_page_contains_text(out.pages[1], "TWO")
+}
+
+test "test_pr329_bottom_padded_block_around_padded_flex_column_keeps_lines_together" {
+    let html = """
+    <html><head><style>
+      @page { size: 200pt 100pt; margin: 0; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 45pt">TOP</div>
+      <div style="padding-bottom: 20pt">
+        <div style="display: flex; flex-direction: column; padding-top: 10pt"><p>ONE<br>TWO</p></div>
+      </div>
+    </body></html>
+    """
+    let opts = RenderOptions.default()
+    opts.page_width = 200.0
+    opts.page_height = 100.0
+    opts.margin_top = 0.0
+    opts.margin_right = 0.0
+    opts.margin_bottom = 0.0
+    opts.margin_left = 0.0
+    let out = pt_run_paginate(html, opts)
+    assert out.pages.len() == 2u64
+    // Flex column breaks in its own padding-top; ONE and TWO stay together on page 2.
+    assert !pt_page_contains_text(out.pages[0], "ONE")
+    assert pt_page_contains_text(out.pages[1], "ONE")
+    assert pt_page_contains_text(out.pages[1], "TWO")
+}
+
+test "test_pr326_negative_y_table_still_hoists_cell_edge_break" {
+    let html = """
+    <html><head><style>
+      @page { size: 200pt 100pt; margin: 0; }
+      body { margin: 0; font: 12pt/15pt Helvetica; }
+      table { margin-top: -25pt; border-collapse: collapse; }
+      td { padding: 0; }
+    </style></head><body>
+      <table>
+        <tr><td>ROW1</td></tr>
+        <tr><td><div style="break-before: page">ROW2A</div></td><td>ROW2B</td></tr>
+        <tr><td>ROW3</td></tr>
+      </table>
+    </body></html>
+    """
+    let opts = RenderOptions.default()
+    opts.page_width = 200.0
+    opts.page_height = 100.0
+    opts.margin_top = 0.0
+    opts.margin_right = 0.0
+    opts.margin_bottom = 0.0
+    opts.margin_left = 0.0
+    let out = pt_run_paginate(html, opts)
+    assert out.pages.len() == 2u64
+    assert pt_page_contains_text(out.pages[0], "ROW1")
+    // Both cells of row 2 must move together to page 2 despite negative row y.
+    assert !pt_page_contains_text(out.pages[0], "ROW2B")
+    assert pt_page_contains_text(out.pages[1], "ROW2A")
+    assert pt_page_contains_text(out.pages[1], "ROW2B")
+    assert pt_page_contains_text(out.pages[1], "ROW3")
+}

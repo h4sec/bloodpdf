@@ -2924,7 +2924,7 @@ priv fn needs_narrow_space(fonts: FontRegistry, primary: u32, cp: u32) -> bool {
 }
 
 priv fn narrow_space_width(fonts: FontRegistry, primary: u32, s: ComputedStyle) -> f64 {
-    fonts.measure_text(primary, " ", s.font_size, 0.0, s.ligatures, s.numeric) * 0.5
+    (fonts.measure_text(primary, " ", s.font_size, s.letter_spacing, s.ligatures, s.numeric) - s.letter_spacing) * 0.5
 }
 
 // Use identical font and cluster boundaries for intrinsic sizing and layout.
@@ -6132,6 +6132,7 @@ priv fn push_word_atom_fallback(
                 primary_fid, half + s.letter_spacing, ascent, descent, lh, pctx, link_href, span_chrome, pad_t, pad_b)
             let idx = atoms.len() - 1u64
             atoms[idx].actual_text = word[wi..next].clone()
+            atoms[idx].no_coalesce = true
             wi = next
             continue
         }
@@ -11375,7 +11376,7 @@ priv fn emit_bidi_line_atoms(
         let run_lv = sg.level
         let run_font = a.font_id
         let run_props = a.props
-        if extra_space_w > 0.0 && run_props.emoji_gid == 0 {
+        if extra_space_w > 0.0 && run_props.emoji_gid == 0 && a.actual_text != "\u{202F}" {
             run_props.word_spacing = run_props.word_spacing + extra_space_w
         }
         if extra_cjk_w > 0.0 && run_props.emoji_gid == 0 && (run_lv & 1u8) == 0u8 {

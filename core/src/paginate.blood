@@ -4748,7 +4748,7 @@ priv fn step_place_frame(
                 // The end margin inside a flex item can go on after the break, unless the item is a flex column.
                 && (!frame.is_sized_item || frame.flex_row_gap.is_some() || c_rect_h + frame.trailing_margin <= rem_now + FIT_SLACK)
             {
-                let has_break_above = has_prior_in_slice || p.holds_room()
+                let has_break_above = has_prior_in_slice || (p.holds_room() && !p.splits_few_lines)
                 let splits_few = if frame.child_slots[i] is .Some(ch) {
                     !has_break_above && frame.flex_row_gap.is_none() && !can_break_inside(ch, p.style_pool, 0u32)
                         && has_tight_break(ch, p.style_pool, p.edge_pool, 0u32)
@@ -4760,7 +4760,7 @@ priv fn step_place_frame(
                     let content_h = c_rect_h - end_margins_inside(child, p.style_pool, p.edge_pool, 0u32)
                     frame.held = (p.cur_page, rem_now - content_h + 0.1)
                     p.pages[p.cur_page.to_u64()].held_h += frame.held.1
-                    p.splits_few_lines = splits_few
+                    p.splits_few_lines = splits_few && child.kind != BoxKind.Flex
                 } else if has_break_above || (frame.flex_row_gap.is_some() && frame.top_inset > 0.0) {
                     // Room is only held back where an outer box has a place to break before this child.
                     // A flex column can also break in its start padding.
@@ -8967,7 +8967,7 @@ priv fn Paginator.place_table(
     let saw_first_nonempty_tbody = false
     let pending_brk_before = BreakValue.Auto
     let trailing_brk_after = BreakValue.Auto
-    let span_end: f64 = 0.0
+    let span_end: f64 = -1.0e18
     let (can_take, took_break): (Vec<bool>, Vec<bool>) = ([], [])
     let cell_ends: Vec<(u64, u64, BreakValue)> = []
     let row_count = 0u64

@@ -5584,3 +5584,45 @@ test "engine writes the creator and producer a document names, and its own when 
     assert engine_test_bytes_contains_ascii(unnamed.pdf_bytes.view_of(), "/Creator (${BLOODPDF_CREATOR})")
     assert engine_test_bytes_contains_ascii(unnamed.pdf_bytes.view_of(), "/Producer (bloodpdf ")
 }
+
+test "test_pr323_meta_creator_producer_first_wins_and_pdfa_xmp_sync" {
+    // First-wins: a later <meta> inside <body> must not overwrite <head> creator/producer.
+    let res = render_html_to_pdf("""
+        <html><head>
+          <meta name="creator" content="Head Creator &amp; Co">
+          <meta name="producer" content="Head Producer &lt;v1&gt;">
+        </head><body>
+          <meta name="creator" content="Body Spoof">
+          <meta name="producer" content="Body Spoof">
+          <p>hello</p>
+        </body></html>
+    """, RenderOptions.default())
+    assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "/Creator (Head Creator & Co)")
+    assert engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "/Producer (Head Producer <v1>)")
+    assert !engine_test_bytes_contains_ascii(res.pdf_bytes.view_of(), "Body Spoof")
+
+    // PDF/A-2b XMP <-> /Info sync for named values (with XML escaping) and empty omission.
+    let a_opts = RenderOptions.default()
+    a_opts.pdf_standard = PdfStandard.PdfA2b
+    let a_named = render_html_to_pdf("""
+        <html><head>
+          <meta name="creator" content="Acme &amp; Sons">
+          <meta name="producer" content="Acme &lt;PDF&gt;">
+        </head><body><p>ok</p></body></html>
+    """, a_opts)
+    assert engine_test_bytes_contains_ascii(a_named.pdf_bytes.view_of(), "/Creator (Acme & Sons)")
+    assert engine_test_bytes_contains_ascii(a_named.pdf_bytes.view_of(), "<xmp:CreatorTool>Acme &amp; Sons</xmp:CreatorTool>")
+    assert engine_test_bytes_contains_ascii(a_named.pdf_bytes.view_of(), "/Producer (Acme <PDF>)")
+    assert engine_test_bytes_contains_ascii(a_named.pdf_bytes.view_of(), "<pdf:Producer>Acme &lt;PDF&gt;</pdf:Producer>")
+
+    let a_empty = render_html_to_pdf("""
+        <html><head>
+          <meta name="creator" content="">
+          <meta name="producer" content="">
+        </head><body><p>ok</p></body></html>
+    """, a_opts)
+    assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "/Creator")
+    assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "/Producer")
+    assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "<xmp:CreatorTool>")
+    assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "<pdf:Producer>")
+}

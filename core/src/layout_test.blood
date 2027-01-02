@@ -9484,3 +9484,34 @@ test "test_reg182_ellipsis_child_span_does_not_rewind_ellipsis_over_text" {
     }
     assert ell_x > 65.0
 }
+
+test "test_pr327_bidi_justify_does_not_stretch_missing_u202f" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 12pt Helvetica; }
+      p { width: 160pt; text-align: justify; margin: 0; }
+    </style></head><body>
+      <p id="p">10\u{202F}EUR \u{0645}\u{0631}\u{062D}\u{0628}\u{0627} aaaaaa bbbbbb cccccc</p>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let p = lt_must_id(lo, "p")
+    let runs: Vec<TextRun> = []
+    lt_collect_all_runs(p, lo, mut runs)
+    let ten_end: f64 = -1.0
+    let eur_x: f64 = -1.0
+    let nnbsp_ws: f64 = 999.0
+    for r in runs {
+        if r.text == "10" {
+            ten_end = r.x + r.width
+        } else if r.text == " " && ten_end > 0.0 && eur_x < 0.0 {
+            nnbsp_ws = r.word_spacing
+        } else if r.text.starts_with("EUR") {
+            eur_x = r.x
+        }
+    }
+    assert ten_end > 0.0 && eur_x > ten_end
+    // U+202F run between "10" and "EUR" must keep negative word_spacing (-half) and not justify-stretch.
+    assert nnbsp_ws < 0.0
+    assert (eur_x - ten_end) < 2.5
+}
