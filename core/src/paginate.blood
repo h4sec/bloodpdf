@@ -16145,6 +16145,7 @@ pub struct StreamingPaginatorSession {
     priv block_prev_mb: f64 = 0.0
     // `<body>` first, a table that is streamed last. Empty unless one of them is measured.
     priv growing: Vec<GrowingBox> = []
+    priv tag_stream_init: bool = false
 }
 
 priv fn box_subtree_has_lazy_table(b: LayoutBox, depth: u32) -> bool {
@@ -18023,11 +18024,188 @@ pub fn StreamingPaginatorSession.style_trailing(
     css.style_trailing_with_pool(dom, min_node_id, tbody_id, base_elem_index, mut sess.p.style_pool)
 }
 
+priv fn sess_scan_box_tag_bounds(
+    b: LayoutBox,
+    run_pool: TextRunPool,
+    min_id: u32,
+    find_max: bool,
+    mut bound: u32,
+    depth: u32,
+) -> () {
+    if depth >= 48u32 { return }
+    if b.tag_id >= min_id {
+        if find_max {
+            if b.tag_id > bound { bound = b.tag_id }
+        } else if b.tag_id < bound {
+            bound = b.tag_id
+        }
+    }
+    let rl = b.run_len.to_u64()
+    if rl > 0u64 {
+        let rs = b.run_start.to_u64()
+        let pool_n = run_pool.len()
+        for k in 0..rl {
+            if rs + k >= pool_n { break }
+            let tid = run_pool.get(rs + k).tag_id
+            if tid >= min_id {
+                if find_max {
+                    if tid > bound { bound = tid }
+                } else if tid < bound {
+                    bound = tid
+                }
+            }
+        }
+    }
+    for ci in 0..b.children.len() {
+        sess_scan_box_tag_bounds(b.children[ci], run_pool, min_id, find_max, mut bound, depth + 1u32)
+    }
+}
+
+priv fn sess_scan_boxes_tag_bounds(
+    boxes: [LayoutBox],
+    run_pool: TextRunPool,
+    min_id: u32,
+    find_max: bool,
+    mut bound: u32,
+) -> () {
+    for i in 0..boxes.len() {
+        sess_scan_box_tag_bounds(boxes[i], run_pool, min_id, find_max, mut bound, 0u32)
+    }
+}
+
+priv fn tag_role_keep_for_audit(n: TagNode) -> bool {
+    if n.repeat { return true }
+    match n.role {
+        "Link" | "H1" | "H2" | "H3" | "H4" | "H5" | "H6" => true
+        "Figure" => n.alt.is_empty()
+        _ => false
+    }
+}
+
+priv fn sess_init_tag_pin(sess: StreamingPaginatorSession, mut tags: TagTree, dom: DomTree, start: u32) -> () {
+    let max_pin: u32 = 1u32
+    let lim = std.num.min(start.to_u64(), dom.nodes.len())
+    for i in 0..lim {
+        let tid = dom.nodes[i].pdf_tag_id
+        if tid > max_pin { max_pin = tid }
+        if tid > 0u32 && tid.to_u64() < tags.nodes.len() && tags.nodes[tid.to_u64()].role == "Lbl" {
+            if tid + 1u32 > max_pin { max_pin = tid + 1u32 }
+        }
+    }
+    for i in 1..tags.nodes.len() {
+        if tags.nodes[i].repeat && i.to_u32() > max_pin {
+            max_pin = i.to_u32()
+        }
+    }
+    sess_scan_boxes_tag_bounds(sess.headers.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
+    sess_scan_boxes_tag_bounds(sess.footers.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
+    sess_scan_boxes_tag_bounds(sess.fixed_boxes.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
+    sess_scan_boxes_tag_bounds(sess.bottom_captions.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
+    for wi in 0..sess.open_wrappers.len() {
+        sess_scan_boxes_tag_bounds(sess.open_wrappers[wi].trailing_boxes.view_of(), sess.p.run_pool, 1u32, true, mut max_pin)
+    }
+    for fi in 0..sess.p.footnotes.len() {
+        if sess.p.footnotes[fi] is .Some(fn_e) {
+            sess_scan_box_tag_bounds(fn_e.box, sess.p.run_pool, 1u32, true, mut max_pin, 0u32)
+        }
+    }
+    for ri in 0..sess.p.running_elements.len() {
+        sess_scan_box_tag_bounds(sess.p.running_elements[ri].box, sess.p.run_pool, 1u32, true, mut max_pin, 0u32)
+    }
+    let pinned_end = max_pin + 1u32
+    while pinned_end.to_u64() < tags.nodes.len() && tags.nodes[pinned_end.to_u64()].parent >= pinned_end {
+        pinned_end += 1u32
+    }
+    tags.init_streaming_pin(pinned_end)
+}
+
+priv fn sess_compute_safe_tag_limit(sess: StreamingPaginatorSession, tags: TagTree) -> u32 {
+    let base = tags.evicted_base
+    let end = tags.logical_len()
+    if tags.pinned_end == 0u32 || end <= base {
+        return base
+    }
+    let safe = end
+    for pg in sess.p.stream_flushed_up_to..sess.p.pages.len() {
+        sess_scan_boxes_tag_bounds(sess.p.pages[pg].boxes.view_of(), sess.p.run_pool, base, false, mut safe)
+        sess_scan_boxes_tag_bounds(sess.p.pages[pg].footnotes.view_of(), sess.p.run_pool, base, false, mut safe)
+    }
+    sess_scan_boxes_tag_bounds(sess.footers.view_of(), sess.p.run_pool, base, false, mut safe)
+    sess_scan_boxes_tag_bounds(sess.bottom_captions.view_of(), sess.p.run_pool, base, false, mut safe)
+    for wi in 0..sess.open_wrappers.len() {
+        sess_scan_boxes_tag_bounds(sess.open_wrappers[wi].trailing_boxes.view_of(), sess.p.run_pool, base, false, mut safe)
+    }
+    for fi in 0..sess.p.footnotes.len() {
+        if sess.p.footnotes[fi] is .Some(fn_e) {
+            sess_scan_box_tag_bounds(fn_e.box, sess.p.run_pool, base, false, mut safe, 0u32)
+        }
+    }
+    for ri in 0..sess.p.running_elements.len() {
+        sess_scan_box_tag_bounds(sess.p.running_elements[ri].box, sess.p.run_pool, base, false, mut safe, 0u32)
+    }
+    for li in 0..sess.p.raw_links.len() {
+        let tid = sess.p.raw_links[li].tag_id
+        if tid >= base && tid < safe { safe = tid }
+    }
+    let pin = tags.pinned_end.to_u64()
+    if safe > base {
+        let check_n = (safe - base).to_u64()
+        for k in 0..check_n {
+            if tag_role_keep_for_audit(tags.nodes[pin + k]) {
+                safe = base + k.to_u32()
+                break
+            }
+        }
+    }
+    // Align `safe` to a top-level subtree boundary (parent < pinned_end) so `[base, safe)` is closed.
+    if safe > base && safe < end {
+        while safe > base {
+            let p = tags.nodes[tags.phys_idx(safe)].parent
+            if p < tags.pinned_end { break }
+            safe = if p >= base { p } else { base }
+        }
+    }
+    // Verify no surviving node >= safe points to a parent inside `[base, safe)`.
+    if safe > base && safe < end {
+        let rem_start = tags.phys_idx(safe)
+        for pi in rem_start..tags.nodes.len() {
+            let p = tags.nodes[pi].parent
+            if p >= base && p < safe {
+                safe = p
+                while safe > base {
+                    let pp = tags.nodes[tags.phys_idx(safe)].parent
+                    if pp < tags.pinned_end { break }
+                    safe = if pp >= base { pp } else { base }
+                }
+            }
+        }
+    }
+    safe
+}
+
 pub fn StreamingPaginatorSession.tag_batch(
-    sess: StreamingPaginatorSession, mut tags: TagTree, mut dom: DomTree,
+    mut sess: StreamingPaginatorSession, mut tags: TagTree, mut dom: DomTree,
     start: u32, css: CssStyleSession,
 ) -> () {
     if sess.p.options.tagged {
+        if !sess.tag_stream_init {
+            sess.tag_stream_init = true
+            sess_init_tag_pin(sess, mut tags, dom, start)
+        }
+        if sess.p.stream_flushed_up_to > 0u64
+            && sess.p.stream_defer_depth == 0u32
+            && sess.deferred_tocs.is_empty()
+            && tags.pinned_end > 0u32
+        {
+            let safe_limit = sess_compute_safe_tag_limit(sess, tags)
+            if safe_limit > tags.evicted_base {
+                let strict_tags = sess.p.options.pdf_standard.requires_tagged()
+                if std.mem.take(mut sess.p.sw) is .Some(sw) {
+                    sw.flush_tag_batch(mut tags, safe_limit, strict_tags)
+                    sess.p.sw = .Some(move sw)
+                }
+            }
+        }
         tags.append_dom(mut dom, start.to_u64(), sess.p.style_pool, css.node_style.view_of())
     }
 }

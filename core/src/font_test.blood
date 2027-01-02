@@ -1956,12 +1956,16 @@ test "gh5 missing glyph warnings deduplication ignorable and std14 gating" {
     assert !is_default_ignorable_cp(0x2605u32)
     assert !is_default_ignorable_cp(0x1F680u32)
 
-    // 1. No custom TTFs registered -> Std14 emits ZERO warnings even for non-WinAnsi chars
+    // 1. Even with zero custom TTFs registered, Std14 warns for non-WinAnsi chars (e.g. Whangārei U+0101, ★, 🚀)
     let reg = FontRegistry.new()
-    let _ = reg.shape_run(0, "Hello ★ 🚀", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let _ = reg.shape_run(0, "Whangārei Hello ★ 🚀", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
     let w0: Vec<str> = []
     reg.collect_missing_glyph_warnings(mut w0)
-    assert w0.is_empty()
+    assert w0.len() == 3
+    assert w0[0] == "no glyph for U+0101"
+    assert w0[1] == "no glyph for U+2605"
+    assert w0[2] == "no glyph for U+1F680"
+    reg.reset_render_state()
 
     // 2. Register a custom TTF -> missing glyphs in TTF simple & complex paths warn once each
     let fid = try {
@@ -4236,4 +4240,325 @@ test "reg182 ot_gsub_apply_nested advances past full multi-input contextual matc
     let run = reg.shape_run(fid, "---", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
     assert run.gids.len() == 3u64
     assert std.f64.abs(run.width - 1800.0 * k) < 1.0e-6
+}
+
+// Synthetic Arabic/Urdu Nastaliq TTF with GPOS Type 3 CursivePos ('curs', RightToLeft flag 0x000D)
+// Glyphs: 0=.notdef(500), 1=ب(0628, adv=500), 2=ا(0627, adv=400), 3=ب_init(adv=500), 4=ا_fina(adv=400)
+// Cursive: exit(gid 3)=(50, 100), entry(gid 4)=(350, 300) -> RTL d=50: adv[3]=450, x_off[3]=-50, y_off[3]=+200; adv[4]=350!
+@overflow(wrap)
+priv fn font_test_build_nastaliq_curs_ttf() -> Vec<u8> {
+    let sg = font_test_simple_glyph()
+    let widths: [u16; 5] = [500u16, 500u16, 400u16, 500u16, 400u16]
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..5u64 {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(widths[i]); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(500u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(500u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(5u16)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(5u16)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+    let cmap = font_build_subset_cmap([
+        GlyphUnicodeEntry { gid: 2u16, codepoint: 0x0627u32 },
+        GlyphUnicodeEntry { gid: 1u16, codepoint: 0x0628u32 },
+    ])
+    // GPOS v1.0: scriptList=10, featureList=30, lookupList=44
+    let gpos = std.bytes.Bytes.new()
+    gpos.push_u16_be(1u16); gpos.push_u16_be(0u16)
+    gpos.push_u16_be(10u16); gpos.push_u16_be(30u16); gpos.push_u16_be(44u16)
+    // ScriptList @10 (20B): 'arab' -> off 8 (@18): dls=4 (@22): featCount=1 [0]
+    gpos.push_u16_be(1u16)
+    gpos.push_u32_be(font_tag(97, 114, 97, 98)); gpos.push_u16_be(8u16)
+    gpos.push_u16_be(4u16); gpos.push_u16_be(0u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(0xFFFFu16); gpos.push_u16_be(1u16); gpos.push_u16_be(0u16)
+    // FeatureList @30 (14B): 'curs' -> off 8 (@38): lookupCount=1 [0]
+    gpos.push_u16_be(1u16)
+    gpos.push_u32_be(font_tag(99, 117, 114, 115)); gpos.push_u16_be(8u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(1u16); gpos.push_u16_be(0u16)
+    // LookupList @44: count=1, off[0]=4 (@48)
+    gpos.push_u16_be(1u16); gpos.push_u16_be(4u16)
+    // Lookup 0 @48: Type 3 (CursivePos), flag=0x0009 (RTL | IgnoreMarks), subCount=1, subOff=8 (@56)
+    gpos.push_u16_be(3u16); gpos.push_u16_be(0x0009u16); gpos.push_u16_be(1u16); gpos.push_u16_be(8u16)
+    // Subtable @56: fmt=1, covOff=14 (@70), recCount=2;
+    //   rec[0] (gid 1=ب): entry=0, exit=22 (@78: anchor (50, 100))
+    //   rec[1] (gid 2=ا): entry=28 (@84: anchor (350, 300)), exit=0
+    gpos.push_u16_be(1u16); gpos.push_u16_be(14u16); gpos.push_u16_be(2u16)
+    gpos.push_u16_be(0u16); gpos.push_u16_be(22u16)
+    gpos.push_u16_be(28u16); gpos.push_u16_be(0u16)
+    // Coverage @70 (8B): fmt=1, cnt=2, gids=[1, 2]
+    gpos.push_u16_be(1u16); gpos.push_u16_be(2u16); gpos.push_u16_be(1u16); gpos.push_u16_be(2u16)
+    // Anchor exit @78 (6B): fmt=1, x=50, y=100
+    gpos.push_u16_be(1u16); gpos.push_u16_be(50u16); gpos.push_u16_be(100u16)
+    // Anchor entry @84 (6B): fmt=1, x=350, y=300
+    gpos.push_u16_be(1u16); gpos.push_u16_be(350u16); gpos.push_u16_be(300u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 80, 79, 83), data: gpos.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "world scripts actual_text gating and devanagari actual_text emission" {
+    // LTR visually reordered complex scripts MUST set actual_text = true
+    assert font_needs_actual_text("हिन्दी किताब कर्म क्षत्रिय")
+    assert font_needs_actual_text("বাংলা কলকাতা")
+    assert font_needs_actual_text("தமிழ் மொழி")
+    assert font_needs_actual_text("ਪੰਜਾਬੀ")
+    assert font_needs_actual_text("ગુજરાતી")
+    assert font_needs_actual_text("ଓଡ଼ିଆ")
+    assert font_needs_actual_text("తెలుగు")
+    assert font_needs_actual_text("ಕನ್ನಡ")
+    assert font_needs_actual_text("മലയാളം")
+    assert font_needs_actual_text("සිංහල")
+    assert font_needs_actual_text("ភាសាខ្មែរ")
+    assert font_needs_actual_text("မြန်မာဘာသာ")
+    assert font_needs_actual_text("བོད་སྐད")
+    assert font_needs_actual_text("น้ำใจ")
+    assert font_needs_actual_text("ນ້ຳ")
+
+    // Plain LTR, CJK, and RTL scripts keep actual_text = false (Chrome 1:1 / Poppler UAX #9)
+    assert !font_needs_actual_text("Whangārei Turkish ğüşiöç Ελληνικά Кириллица Tiếng Việt ქართული Հայերեն")
+    assert !font_needs_actual_text("繁體中文：臺灣臺北標準漢字「測試」『範例』 简体中文 日本語 한국어")
+    assert !font_needs_actual_text("مرحبا بالعالم اردو پاکستان שלום")
+    assert !font_needs_actual_text("ภาษาไทย") // Thai without U+0E33 Sara Am
+
+    // End-to-end shape_run sets run.actual_text = true for Devanagari
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "DevaAT", weight: 400, style: FontStyle.Normal, data: font_test_build_deva_ot_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let run = reg.shape_run(fid, "कि क्ष र्क", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run.actual_text
+    assert run.text == "कि क्ष र्क"
+}
+
+test "world scripts 9-indic khmer myanmar use and thai-lao shaping reorder and split matras" {
+    let raw = font_test_build_synthetic_ttf()
+    let ttf = try { parse_truetype(raw)? } catch { PdfError { .. } => { assert false; return } }
+
+    // 1. Bengali: pre-base matra U+09BF moves before base consonant; split matra table has 09CB/09CC
+    assert ot_split_matra(0x09CBu32) == (0x09C7u32, 0x09BEu32)
+    assert ot_split_matra(0x09CCu32) == (0x09C7u32, 0x09D7u32)
+    let bn = font_shape_complex_ttf(ttf, "কি", false) // ক (0995) + ি (09BF)
+    assert bn.len() == 2 && bn[0].to_uni_cp == 0x09BFu32 && bn[1].to_uni_cp == 0x0995u32
+
+    // 2. Tamil: split matras 0BCA/0BCB/0BCC and pre-base 0BC6/0BC7/0BC8 reorder
+    assert ot_split_matra(0x0BCAu32) == (0x0BC6u32, 0x0BBEu32)
+    assert ot_split_matra(0x0BCBu32) == (0x0BC7u32, 0x0BBEu32)
+    assert ot_split_matra(0x0BCCu32) == (0x0BC6u32, 0x0BD7u32)
+    let ta = font_shape_complex_ttf(ttf, "கெ", false) // க (0B95) + ெ (0BC6)
+    assert ta.len() == 2 && ta[0].to_uni_cp == 0x0BC6u32 && ta[1].to_uni_cp == 0x0B95u32
+
+    // 3. Gurmukhi, Gujarati, Oriya, Telugu, Kannada, Malayalam
+    let pa = font_shape_complex_ttf(ttf, "ਕਿ", false)
+    assert pa.len() == 2 && pa[0].to_uni_cp == 0x0A3Fu32 && pa[1].to_uni_cp == 0x0A15u32
+    let gu = font_shape_complex_ttf(ttf, "કિ", false)
+    assert gu.len() == 2 && gu[0].to_uni_cp == 0x0ABFu32 && gu[1].to_uni_cp == 0x0A95u32
+    assert ot_split_matra(0x0B4Bu32) == (0x0B47u32, 0x0B3Eu32)
+    assert ot_split_matra(0x0C48u32) == (0x0C46u32, 0x0C56u32)
+    assert ot_split_matra(0x0CCBu32) == (0x0CCAu32, 0x0CD5u32)
+    assert ot_split_matra(0x0D4Au32) == (0x0D46u32, 0x0D3Eu32)
+    let ml = font_shape_complex_ttf(ttf, "കെ", false)
+    assert ml.len() == 2 && ml[0].to_uni_cp == 0x0D46u32 && ml[1].to_uni_cp == 0x0D15u32
+
+    // 4. Khmer: split vowel table (17BE..17C5), Coeng+Ro (17D2+179A) + VPre (17C1) reorder before base
+    assert ot_split_matra(0x17BEu32) == (0x17C1u32, 0x17BEu32)
+    assert ot_split_matra(0x17C4u32) == (0x17C1u32, 0x17C4u32)
+    let km = font_shape_complex_ttf(ttf, "ក្រេ", false) // ក(1780) + ្(17D2) + រ(179A) + េ(17C1)
+    assert km.len() == 4
+    assert km[0].to_uni_cp == 0x17C1u32 // VPre េ first
+    assert km[1].to_uni_cp == 0x17D2u32 && km[2].to_uni_cp == 0x179Au32 // Coeng + Ro before base
+    assert km[3].to_uni_cp == 0x1780u32
+
+    // 5. USE scripts: Sinhala, Balinese, Javanese, Grantha, Chakma, Siddham split matras & VPre
+    assert ot_split_matra(0x0DDCu32) == (0x0DD9u32, 0x0DCFu32)
+    assert ot_split_matra(0x0DDDu32) == (0x0DDCu32, 0x0DCAu32)
+    assert ot_split_matra(0x1B40u32) == (0x1B3Eu32, 0x1B35u32)
+    assert ot_split_matra(0x1134Bu32) == (0x11347u32, 0x1133Eu32)
+    let si = font_shape_complex_ttf(ttf, "කෙ", false) // ක(0D9A) + ෙ(0DD9)
+    assert si.len() == 2 && si[0].to_uni_cp == 0x0DD9u32 && si[1].to_uni_cp == 0x0D9Au32
+    let jv = font_shape_complex_ttf(ttf, "ꦏꦺ", false) // ꦏ(A98F) + ꦺ(A9BA)
+    assert jv.len() == 2 && jv[0].to_uni_cp == 0xA9BAu32 && jv[1].to_uni_cp == 0xA98Fu32
+
+    // 6. Script router checks (v2/v1 tags & shaper kinds across living & historical scripts)
+    assert ot_script_info(0x0915u32) == (0x64657632u32, 0x64657661u32, SHAPER_INDIC)
+    assert ot_script_info(0x0995u32) == (0x626E6732u32, 0x62656E67u32, SHAPER_INDIC)
+    assert ot_script_info(0x0B95u32) == (0x746D6C32u32, 0x74616D6Cu32, SHAPER_INDIC)
+    assert ot_script_info(0x1000u32) == (0x6D796D32u32, 0x6D796D72u32, SHAPER_MYANMAR)
+    assert ot_script_info(0x1780u32) == (0u32, 0x6B686D72u32, SHAPER_KHMER)
+    assert ot_script_info(0x0E81u32) == (0u32, 0x6C616F20u32, SHAPER_THAI_LAO)
+    assert ot_script_info(0x1820u32) == (0u32, 0x6D6F6E67u32, SHAPER_ARABIC)
+    assert ot_script_info(0x1E900u32) == (0u32, 0x61646C6Du32, SHAPER_ARABIC)
+    assert ot_script_info(0x11005u32) == (0u32, 0x62726168u32, SHAPER_USE)
+}
+
+test "world scripts urdu joining nastaliq gpos curs smp rtl bidi and zh-hant kinsoku" {
+    // 1. Urdu joining types & Presentation Forms-A fallback
+    assert arabic_join_type(0x0679u32) == ArabicJoinType.DualJoining  // ٹ
+    assert arabic_join_type(0x067Eu32) == ArabicJoinType.DualJoining  // پ
+    assert arabic_join_type(0x0686u32) == ArabicJoinType.DualJoining  // چ
+    assert arabic_join_type(0x0688u32) == ArabicJoinType.RightJoining // ڈ
+    assert arabic_join_type(0x0691u32) == ArabicJoinType.RightJoining // ڑ
+    assert arabic_join_type(0x0698u32) == ArabicJoinType.RightJoining // ژ
+    assert arabic_join_type(0x06AFu32) == ArabicJoinType.DualJoining  // گ
+    assert arabic_join_type(0x06BAu32) == ArabicJoinType.DualJoining  // ں
+    assert arabic_join_type(0x06BEu32) == ArabicJoinType.DualJoining  // ھ
+    assert arabic_join_type(0x06C1u32) == ArabicJoinType.DualJoining  // ہ
+    assert arabic_join_type(0x06D2u32) == ArabicJoinType.RightJoining // ے
+    assert arabic_presentation_form(0x0679u32, ArabicForm.Init) == 0xFB68u32
+    assert arabic_presentation_form(0x06BEu32, ArabicForm.Medi) == 0xFBADu32
+    assert arabic_presentation_form(0x06D2u32, ArabicForm.Fina) == 0xFBAFu32
+
+    // 2. World joining scripts: N'Ko, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya, Adlam
+    assert arabic_join_type(0x07CAu32) == ArabicJoinType.DualJoining
+    assert arabic_join_type(0x0840u32) == ArabicJoinType.RightJoining
+    assert arabic_join_type(0x0841u32) == ArabicJoinType.DualJoining
+    assert arabic_join_type(0x1820u32) == ArabicJoinType.DualJoining
+    assert arabic_join_type(0x1E900u32) == ArabicJoinType.DualJoining
+
+    // 3. SMP RTL BiDi detection (Phoenician, Aramaic, Kharoshthi, Avestan, Old Turkic, Adlam)
+    assert text_is_rtl_cp(0x10900u32) // Phoenician
+    assert text_is_rtl_cp(0x10840u32) // Imperial Aramaic
+    assert text_is_rtl_cp(0x10A00u32) // Kharoshthi
+    assert text_is_rtl_cp(0x10B00u32) // Avestan
+    assert text_is_rtl_cp(0x10C00u32) // Old Turkic (Orkhon)
+    assert text_is_rtl_cp(0x1E900u32) // Adlam
+    let orkh_runs = bidi_split_visual_runs([0x10C00u32, 0x10C03u32, 0x10C09u32], true)
+    assert orkh_runs.len() == 1 && orkh_runs[0].is_rtl
+
+    // 4. Traditional Chinese (zh-Hant) CJK Ext B, Bopomofo, and Kinsoku rules
+    assert text_is_cjk_breakable(0x81FAu32)  // 臺
+    assert text_is_cjk_breakable(0x20000u32) // CJK Ext B
+    assert text_is_cjk_breakable(0x3105u32)  // Bopomofo ㄅ
+    assert text_is_kinsoku_no_start(0x300Du32) // 」
+    assert text_is_kinsoku_no_start(0x300Fu32) // 』
+    assert text_is_kinsoku_no_start(0x3017u32) // 〗
+    assert text_is_kinsoku_no_end(0x300Cu32)   // 「
+    assert text_is_kinsoku_no_end(0x300Eu32)   // 『
+    assert text_is_kinsoku_no_end(0x0EC0u32)   // Lao leading vowel
+
+    // 5. GPOS Type 3 CursivePos ('curs') for Urdu Nastaliq diagonal stacking
+    let curs_raw = font_test_build_nastaliq_curs_ttf()
+    let curs_ttf = try { parse_truetype(curs_raw)? } catch { PdfError { .. } => { assert false; return } }
+    assert curs_ttf.gpos_curs_refs.len() == 1
+    let shaped = font_shape_complex_ttf(curs_ttf, "با", false)
+    // Visual LTR order: [ا (left, on baseline), ب (right, elevated y=+200, x=-50)]
+    assert shaped.len() == 2
+    assert shaped[0].to_uni_cp == 0x0627u32 && shaped[0].x_adv_raw == 350i32
+    assert shaped[1].to_uni_cp == 0x0628u32 && shaped[1].x_adv_raw == 450i32
+    assert std.f64.abs(shaped[1].x_off_1000.to_f64() - (-50.0)) < 0.01
+    assert std.f64.abs(shaped[1].y_off_1000.to_f64() - 200.0) < 0.01
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "CursTest", weight: 400, style: FontStyle.Normal, data: move curs_raw })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let w = reg.measure_text(fid, "با", 10.0, 0.0)
+    // Total cursive advance = 350 + 450 = 800 units (vs 900 unattached!) = 8.0pt
+    assert std.f64.abs(w - 8.0) < 0.02
+    let run = reg.shape_run(fid, "با", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert std.f64.abs(run.width - 8.0) < 0.02
+    assert run.pos_marks && run.y_offsets.len() == 3 // elevated ب drawn via Pass 2 at exact (x, y)
+}
+
+// Synthetic Tamil/Malayalam TTF whose spacing vowel signs (ா U+0BBE adv=640, ு U+0BC1 adv=502,
+// ാ U+0D3E adv=504) are tagged GDEF GlyphClassDef == 3 (Mark), matching NotoSansTamil/Malayalam.
+@overflow(wrap)
+priv fn font_test_build_dravidian_gdef_spacing_ttf() -> Vec<u8> {
+    let sg = font_test_simple_glyph()
+    // 0=.notdef(500), 1=ந(0BA8,600), 2=ா(0BBE,640), 3=ட(0B9F,550), 4=ு(0BC1,502), 5=മ(0D2E,620), 6=ാ(0D3E,504)
+    let widths: [u16; 7] = [500u16, 600u16, 640u16, 550u16, 502u16, 620u16, 504u16]
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..7u64 {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(widths[i]); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(640u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(640u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(7u16)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(7u16)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+    let cmap = font_build_subset_cmap([
+        GlyphUnicodeEntry { gid: 3u16, codepoint: 0x0B9Fu32 }, // ட
+        GlyphUnicodeEntry { gid: 1u16, codepoint: 0x0BA8u32 }, // ந
+        GlyphUnicodeEntry { gid: 2u16, codepoint: 0x0BBEu32 }, // ா
+        GlyphUnicodeEntry { gid: 4u16, codepoint: 0x0BC1u32 }, // ு
+        GlyphUnicodeEntry { gid: 5u16, codepoint: 0x0D2Eu32 }, // മ
+        GlyphUnicodeEntry { gid: 6u16, codepoint: 0x0D3Eu32 }, // ാ
+    ])
+    // GDEF v1.0: GlyphClassDef @12 (Format 1: start=1, cnt=6 -> [1, 3, 1, 3, 1, 3])
+    let gdef = std.bytes.Bytes.new()
+    gdef.push_u32_be(0x0001_0000u32)
+    gdef.push_u16_be(12u16); gdef.push_u16_be(0u16); gdef.push_u16_be(0u16); gdef.push_u16_be(0u16)
+    gdef.push_u16_be(1u16); gdef.push_u16_be(1u16); gdef.push_u16_be(6u16)
+    gdef.push_u16_be(1u16); gdef.push_u16_be(3u16); gdef.push_u16_be(1u16)
+    gdef.push_u16_be(3u16); gdef.push_u16_be(1u16); gdef.push_u16_be(3u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 68, 69, 70), data: gdef.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "dravidian indic spacing matras with gdef class 3 preserve positive hmtx advance" {
+    let raw = font_test_build_dravidian_gdef_spacing_ttf()
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "DravSpace", weight: 400, style: FontStyle.Normal, data: move raw })?
+    } catch { PdfError { .. } => { assert false; return } }
+    // Tamil "நாடு" = ந(600) + ா(640) + ட(550) + ு(502) = 2292 units -> 22.92pt at 10pt (NOT 11.50pt!)
+    let w_ta = reg.measure_text(fid, "நாடு", 10.0, 0.0)
+    assert std.f64.abs(w_ta - 22.92) < 0.03
+    let run_ta = reg.shape_run(fid, "நாடு", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert std.f64.abs(run_ta.width - 22.92) < 0.03
+    assert run_ta.actual_text && run_ta.gids.len() == 4
+    // Malayalam "മാ" = മ(620) + ാ(504) = 1124 units -> 11.24pt at 10pt (NOT 6.20pt!)
+    let w_ml = reg.measure_text(fid, "മാ", 10.0, 0.0)
+    assert std.f64.abs(w_ml - 11.24) < 0.02
+    let run_ml = reg.shape_run(fid, "മാ", 10.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert std.f64.abs(run_ml.width - 11.24) < 0.02
 }

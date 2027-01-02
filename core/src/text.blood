@@ -587,21 +587,83 @@ pub fn text_is_combining_mark(cp: u32) -> bool {
         return (ARABIC_PROPS_0600[(cp - 0x0600).to_u64()] & 8u8) != 0u8
     }
     if cp < 0x0300 { return false }
-    (cp >= 0x08CA && cp <= 0x08FF && cp != 0x08E2) // Arabic Extended-A marks
-        || cp == 0x0711 || (cp >= 0x0730 && cp <= 0x074A) // Syriac superscript Alaph & vowel/diacritic marks
-        || (cp >= 0x0591 && cp <= 0x05BD) // Hebrew cantillation & niqqud marks
-        || cp == 0x05BF || cp == 0x05C1 || cp == 0x05C2 || cp == 0x05C4 || cp == 0x05C5 || cp == 0x05C7
-        || (cp >= 0x0900 && cp <= 0x0902) // Devanagari chandrabindu / anusvara
-        || cp == 0x093A || cp == 0x093C || cp == 0x094D // Devanagari nukta / virama
-        || (cp >= 0x0941 && cp <= 0x0948) // Devanagari non-spacing vowel signs
-        || (cp >= 0x0951 && cp <= 0x0957) || cp == 0x0962 || cp == 0x0963
-        || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) // Thai non-spacing vowel marks
-        || (cp >= 0x0E47 && cp <= 0x0E4E)                 // Thai tone & sign marks
-        || (cp >= 0x0300 && cp <= 0x036F) // Combining Diacritical Marks (Latin/Vietnamese/Greek)
-        || (cp >= 0x1AB0 && cp <= 0x1AFF)
-        || (cp >= 0x1DC0 && cp <= 0x1DFF)
-        || (cp >= 0x20D0 && cp <= 0x20FF)
+    if cp <= 0x036F { return true } // Combining Diacritical Marks (Latin/Vietnamese/Greek)
+    if cp >= 0x0591 && cp <= 0x05C7 {
+        return cp <= 0x05BD || cp == 0x05BF || cp == 0x05C1 || cp == 0x05C2 || cp == 0x05C4 || cp == 0x05C5 || cp == 0x05C7
+    }
+    if cp >= 0x0711 && cp <= 0x08FF {
+        return cp == 0x0711 || (cp >= 0x0730 && cp <= 0x074A) // Syriac
+            || (cp >= 0x07A6 && cp <= 0x07B0)                 // Thaana
+            || (cp >= 0x07EB && cp <= 0x07F3) || cp == 0x07FD // N'Ko
+            || (cp >= 0x0816 && cp <= 0x082D && cp != 0x081A && cp != 0x0824 && cp != 0x0828) // Samaritan
+            || (cp >= 0x0859 && cp <= 0x085B)                 // Mandaic
+            || (cp >= 0x08CA && cp <= 0x08FF && cp != 0x08E2) // Arabic Extended-A/B
+    }
+    if cp >= 0x0900 && cp <= 0x0D7F {
+        // Unified Indic non-spacing combining marks (Mn) across all 9 Indic blocks
+        let off = cp & 0x7Fu32
+        let blk = (cp - 0x0900u32) >> 7
+        if off == 0x4Du32 || off == 0x3Cu32 || off == 0x62u32 || off == 0x63u32 { return true } // Virama, Nukta, Vocalic L/LL
+        if blk == 0u32 { // Devanagari
+            return off <= 0x02u32 || off == 0x3Au32 || (off >= 0x41u32 && off <= 0x48u32) || (off >= 0x51u32 && off <= 0x57u32)
+        } else if blk == 1u32 { // Bengali
+            return off == 0x01u32 || (off >= 0x41u32 && off <= 0x44u32) || off == 0x7Eu32
+        } else if blk == 2u32 { // Gurmukhi
+            return off == 0x01u32 || off == 0x02u32 || off == 0x41u32 || off == 0x42u32
+                || off == 0x47u32 || off == 0x48u32 || off == 0x4Bu32 || off == 0x4Cu32
+                || off == 0x51u32 || off == 0x70u32 || off == 0x71u32 || off == 0x75u32
+        } else if blk == 3u32 { // Gujarati
+            return off == 0x01u32 || off == 0x02u32 || (off >= 0x41u32 && off <= 0x48u32 && off != 0x46u32)
+                || (off >= 0x7Au32 && off <= 0x7Fu32)
+        } else if blk == 4u32 { // Oriya
+            return off == 0x01u32 || off == 0x3Fu32 || (off >= 0x41u32 && off <= 0x44u32) || off == 0x55u32 || off == 0x56u32
+        } else if blk == 5u32 { // Tamil (only Anusvara, II, Virama are Mn)
+            return off == 0x02u32 || off == 0x40u32
+        } else if blk == 6u32 { // Telugu
+            return off == 0x00u32 || off == 0x04u32 || (off >= 0x3Eu32 && off <= 0x40u32)
+                || (off >= 0x46u32 && off <= 0x4Cu32 && off != 0x49u32) || off == 0x55u32 || off == 0x56u32
+        } else if blk == 7u32 { // Kannada
+            return off == 0x01u32 || off == 0x3Fu32 || off == 0x46u32 || off == 0x4Cu32
+        } else { // Malayalam
+            return off == 0x00u32 || off == 0x01u32 || off == 0x3Bu32 || (off >= 0x41u32 && off <= 0x44u32)
+        }
+    }
+    if cp >= 0x0D80 && cp <= 0x109F {
+        return cp == 0x0DCA || (cp >= 0x0DD2 && cp <= 0x0DD6 && cp != 0x0DD5) // Sinhala
+            || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E) // Thai
+            || cp == 0x0EB1 || (cp >= 0x0EB4 && cp <= 0x0EBC) || (cp >= 0x0EC8 && cp <= 0x0ECE) // Lao
+            || cp == 0x0F18 || cp == 0x0F19 || cp == 0x0F35 || cp == 0x0F37 || cp == 0x0F39 // Tibetan
+            || (cp >= 0x0F71 && cp <= 0x0F87 && cp != 0x0F7F && cp != 0x0F85)
+            || (cp >= 0x0F8D && cp <= 0x0FBC) || cp == 0x0FC6
+            || (cp >= 0x102D && cp <= 0x1037 && cp != 0x1031) || cp == 0x1039 || cp == 0x103A // Myanmar
+            || cp == 0x103D || cp == 0x103E || cp == 0x1058 || cp == 0x1059 || (cp >= 0x105E && cp <= 0x1060)
+            || (cp >= 0x1071 && cp <= 0x1074) || cp == 0x1082 || cp == 0x1085 || cp == 0x1086 || cp == 0x108D || cp == 0x109D
+    }
+    if cp >= 0x1712 && cp <= 0x1DFF {
+        return (cp >= 0x1712 && cp <= 0x1714) || cp == 0x1732 || cp == 0x1733 || cp == 0x1752 || cp == 0x1753 || cp == 0x1772 || cp == 0x1773 // Philippine
+            || cp == 0x17B4 || cp == 0x17B5 || (cp >= 0x17B7 && cp <= 0x17BD) || cp == 0x17C6 || (cp >= 0x17C9 && cp <= 0x17D3) || cp == 0x17DD // Khmer
+            || (cp >= 0x180B && cp <= 0x180F && cp != 0x180E) || cp == 0x1885 || cp == 0x1886 || cp == 0x18A9 // Mongolian
+            || (cp >= 0x1920 && cp <= 0x1922) || cp == 0x1927 || cp == 0x1928 || cp == 0x1932 || (cp >= 0x1939 && cp <= 0x193B) // Limbu
+            || cp == 0x1A17 || cp == 0x1A18 || cp == 0x1A1B // Buginese
+            || cp == 0x1A56 || (cp >= 0x1A58 && cp <= 0x1A60 && cp != 0x1A5F) || cp == 0x1A62 || (cp >= 0x1A65 && cp <= 0x1A6C) || (cp >= 0x1A73 && cp <= 0x1A7F && cp != 0x1A7D && cp != 0x1A7E) // Tai Tham
+            || (cp >= 0x1AB0 && cp <= 0x1AFF) // Combining Diacritical Marks Extended
+            || (cp >= 0x1B00 && cp <= 0x1B03) || cp == 0x1B34 || (cp >= 0x1B36 && cp <= 0x1B3A) || cp == 0x1B3C || cp == 0x1B42 || (cp >= 0x1B6B && cp <= 0x1B73) // Balinese
+            || cp == 0x1B80 || cp == 0x1B81 || (cp >= 0x1BA2 && cp <= 0x1BA5) || cp == 0x1BA8 || cp == 0x1BA9 || (cp >= 0x1BAB && cp <= 0x1BAD) // Sundanese
+            || cp == 0x1BE6 || cp == 0x1BE8 || cp == 0x1BE9 || cp == 0x1BED || (cp >= 0x1BEF && cp <= 0x1BF1) // Batak
+            || (cp >= 0x1C2C && cp <= 0x1C33) || cp == 0x1C36 || cp == 0x1C37 // Lepcha
+            || (cp >= 0x1DC0 && cp <= 0x1DFF)
+    }
+    (cp >= 0x20D0 && cp <= 0x20FF)
+        || (cp >= 0xA980 && cp <= 0xA982) || cp == 0xA9B3 || (cp >= 0xA9B6 && cp <= 0xA9B9) || cp == 0xA9BC || cp == 0xA9BD || cp == 0xA9E5 // Javanese
+        || (cp >= 0xAA29 && cp <= 0xAA2E) || cp == 0xAA31 || cp == 0xAA32 || cp == 0xAA35 || cp == 0xAA36 || cp == 0xAA43 || cp == 0xAA4C // Cham
+        || cp == 0xAAB0 || (cp >= 0xAAB2 && cp <= 0xAAB4) || cp == 0xAAB7 || cp == 0xAAB8 || cp == 0xAABE || cp == 0xAABF || cp == 0xAAC1 // Tai Viet
+        || cp == 0xABE5 || cp == 0xABE8 || cp == 0xABED // Meetei Mayek
         || (cp >= 0xFE20 && cp <= 0xFE2F)
+        || (cp >= 0x10A01 && cp <= 0x10A0F) || (cp >= 0x10A38 && cp <= 0x10A3F) // Kharoshthi
+        || (cp >= 0x10D24 && cp <= 0x10D27) // Hanifi Rohingya
+        || cp == 0x11001 || (cp >= 0x11038 && cp <= 0x11046) // Brahmi
+        || (cp >= 0x11100 && cp <= 0x11102) || (cp >= 0x11127 && cp <= 0x11134 && cp != 0x1112C) // Chakma
+        || (cp >= 0x1E944 && cp <= 0x1E94A) // Adlam
 }
 
 pub fn arabic_join_type(cp: u32) -> ArabicJoinType {
@@ -673,6 +735,41 @@ pub fn arabic_join_type(cp: u32) -> ArabicJoinType {
         }
         return ArabicJoinType.DualJoining
     }
+    // N'Ko (U+07CA..U+07EA, U+07FA)
+    if (cp >= 0x07CA && cp <= 0x07EA) || cp == 0x07FA {
+        return ArabicJoinType.DualJoining
+    }
+    // Mandaic (U+0840..U+0858)
+    if cp >= 0x0840 && cp <= 0x0858 {
+        if cp == 0x0840 || cp == 0x0846 || cp == 0x0847 || cp == 0x0849
+            || cp == 0x0854 || (cp >= 0x0856 && cp <= 0x0858)
+        {
+            return ArabicJoinType.RightJoining
+        }
+        return ArabicJoinType.DualJoining
+    }
+    // Mongolian (U+1807, U+180A, U+1820..U+1878, U+1887..U+18AA)
+    if cp == 0x1807 || cp == 0x180A || (cp >= 0x1820 && cp <= 0x1878)
+        || (cp >= 0x1887 && cp <= 0x18AA && cp != 0x18A9)
+    {
+        return ArabicJoinType.DualJoining
+    }
+    // Phags-pa (U+A840..U+A872)
+    if cp >= 0xA840 && cp <= 0xA872 {
+        return ArabicJoinType.DualJoining
+    }
+    // Hanifi Rohingya (U+10D00..U+10D23)
+    if cp >= 0x10D00 && cp <= 0x10D23 {
+        if cp == 0x10D22 { return ArabicJoinType.RightJoining }
+        return ArabicJoinType.DualJoining
+    }
+    // Adlam (U+1E900..U+1E943)
+    if cp >= 0x1E900 && cp <= 0x1E943 {
+        return ArabicJoinType.DualJoining
+    }
+    if cp == 0x1E94B {
+        return ArabicJoinType.Transparent
+    }
     ArabicJoinType.NonJoining
 }
 
@@ -727,20 +824,26 @@ pub fn arabic_compute_forms(cps: [u32]) -> Vec<ArabicForm> {
         } else if jt == ArabicJoinType.RightJoining {
             forms[i] = if prev_left[i] { ArabicForm.Fina } else { ArabicForm.Isol }
         } else if jt == ArabicJoinType.DualJoining {
-            forms[i] = if prev_left[i] && cur_right {
-                ArabicForm.Medi
-            } else if prev_left[i] {
-                ArabicForm.Fina
-            } else if cur_right {
-                ArabicForm.Init
+            let is_left_only = cps[i] == 0x10D00u32 || cps[i] == 0xA872u32
+            if is_left_only {
+                forms[i] = if cur_right { ArabicForm.Init } else { ArabicForm.Isol }
             } else {
-                ArabicForm.Isol
+                forms[i] = if prev_left[i] && cur_right {
+                    ArabicForm.Medi
+                } else if prev_left[i] {
+                    ArabicForm.Fina
+                } else if cur_right {
+                    ArabicForm.Init
+                } else {
+                    ArabicForm.Isol
+                }
             }
         }
         if jt != ArabicJoinType.Transparent {
-            cur_right = jt == ArabicJoinType.RightJoining
+            let is_left_only = cps[i] == 0x10D00u32 || cps[i] == 0xA872u32
+            cur_right = !is_left_only && (jt == ArabicJoinType.RightJoining
                 || jt == ArabicJoinType.DualJoining
-                || jt == ArabicJoinType.JoinCausing
+                || jt == ArabicJoinType.JoinCausing)
         }
     }
     forms
@@ -779,9 +882,11 @@ pub fn arabic_presentation_form(cp: u32, form: ArabicForm) -> u32 {
     }
     // Compact Persian / Urdu Presentation Forms-A
     match cp {
-        0x067E => 0xFB56u32 + off, 0x0686 => 0xFB7Au32 + off, 0x0698 => 0xFB8Au32 + r_off
-        0x06A9 => 0xFB8Eu32 + off, 0x06AF => 0xFB92u32 + off, 0x06C1 => 0xFBA6u32 + off
-        0x06CC => 0xFBFCu32 + off, 0x06D2 => 0xFBAEu32 + r_off, _ => cp
+        0x0679 => 0xFB66u32 + off, 0x067E => 0xFB56u32 + off, 0x0686 => 0xFB7Au32 + off
+        0x0688 => 0xFB88u32 + r_off, 0x0691 => 0xFB8Cu32 + r_off, 0x0698 => 0xFB8Au32 + r_off
+        0x06A9 => 0xFB8Eu32 + off, 0x06AF => 0xFB92u32 + off, 0x06BA => 0xFB9Eu32 + r_off
+        0x06BE => 0xFBAAu32 + off, 0x06C1 => 0xFBA6u32 + off, 0x06CC => 0xFBFCu32 + off
+        0x06D2 => 0xFBAEu32 + r_off, 0x06D3 => 0xFBB0u32 + r_off, _ => cp
     }
 }
 
@@ -800,9 +905,11 @@ pub fn arabic_lam_alef_form(alef_cp: u32, lam_joins_prev: bool) -> Option<u32> {
 pub fn text_is_rtl_cp(cp: u32) -> bool {
     (cp >= 0x0590 && cp <= 0x05FF)       // Hebrew
         || (cp >= 0x0600 && cp <= 0x06FF) // Arabic
-        || (cp >= 0x0700 && cp <= 0x08FF) // Syriac / Thaana / NKo / Arabic Extended
-        || (cp >= 0xFB50 && cp <= 0xFDFF) // Arabic Presentation Forms-A
+        || (cp >= 0x0700 && cp <= 0x08FF) // Syriac / Thaana / N'Ko / Samaritan / Mandaic / Arabic Extended
+        || (cp >= 0xFB1D && cp <= 0xFDFF) // Hebrew & Arabic Presentation Forms-A
         || (cp >= 0xFE70 && cp <= 0xFEFF) // Arabic Presentation Forms-B
+        || (cp >= 0x10800 && cp <= 0x10FFF) // Phoenician, Imperial Aramaic, Kharoshthi, Avestan, Old Turkic, Hanifi Rohingya, Sogdian, ...
+        || (cp >= 0x1E800 && cp <= 0x1EFFF) // Adlam, Mende Kikakui, Arabic Math
 }
 
 priv fn text_is_arabic_digit(cp: u32) -> bool {
@@ -939,11 +1046,17 @@ priv fn bidi_char_class(cp: u32) -> u8 {
     {
         return 5u8
     }
-    if (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x07C0 && cp <= 0x07FF) || (cp >= 0xFB1D && cp <= 0xFB4F) {
+    if (cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x07C0 && cp <= 0x085F) || (cp >= 0xFB1D && cp <= 0xFB4F)
+        || (cp >= 0x10800 && cp <= 0x10CFF) || (cp >= 0x1E800 && cp <= 0x1E8FF)
+    {
         return 2u8
+    }
+    if (cp >= 0x10D30 && cp <= 0x10D39) {
+        return 5u8 // Hanifi Rohingya digits (AN)
     }
     if (cp >= 0x0600 && cp <= 0x06FF) || (cp >= 0x0700 && cp <= 0x08FF)
         || (cp >= 0xFB50 && cp <= 0xFDFF) || (cp >= 0xFE70 && cp <= 0xFEFF)
+        || (cp >= 0x10D00 && cp <= 0x10FFF) || (cp >= 0x1E900 && cp <= 0x1EFFF)
     {
         return 3u8
     }
@@ -1771,30 +1884,39 @@ priv fn text_count_spaces(cps: [u32], from: u64, to: u64) -> u64 {
     count
 }
 
-// UAX #14 CJK Ideographs / Kana / Hangul line-breaking
+// UAX #14 CJK Ideographs / Kana / Bopomofo / Hangul line-breaking (incl. zh-Hant Ext B-I)
 pub fn text_is_cjk_breakable(cp: u32) -> bool {
     if cp < 0x1100 { return false }
-    (cp >= 0x4E00 && cp <= 0x9FFF)       // CJK Unified Ideographs
+    (cp >= 0x4E00 && cp <= 0x9FFF)        // CJK Unified Ideographs
         || (cp >= 0x3400 && cp <= 0x4DBF) // CJK Ext A
-        || (cp >= 0x3000 && cp <= 0x30FF) // CJK Punctuation, Hiragana, Katakana
-        || (cp >= 0x31F0 && cp <= 0x31FF) // Katakana Phonetic Extensions
+        || (cp >= 0x20000 && cp <= 0x323AF) // CJK Ext B-I & Compat Supplement (zh-Hant)
+        || (cp >= 0x2E80 && cp <= 0x2FDF) // CJK Radicals & Kangxi Radicals
+        || (cp >= 0x3000 && cp <= 0x312F) // CJK Punctuation, Hiragana, Katakana, Bopomofo
+        || (cp >= 0x31A0 && cp <= 0x31FF) // Bopomofo Extended & Katakana Phonetic Extensions
         || (cp >= 0xAC00 && cp <= 0xD7AF) // Hangul Syllables
         || (cp >= 0x1100 && cp <= 0x11FF) // Hangul Jamo
         || (cp >= 0xF900 && cp <= 0xFAFF) // CJK Compatibility Ideographs
+        || (cp >= 0xFE30 && cp <= 0xFE4F) // CJK Compatibility Forms
         || (cp >= 0xFF01 && cp <= 0xFF9F) // Fullwidth Forms & Halfwidth Katakana
 }
 
 pub fn text_is_kinsoku_no_start(cp: u32) -> bool {
-    cp == 0x3001 || cp == 0x3002 // 、 。
+    cp == 0x3001 || cp == 0x3002 || cp == 0x3005 // 、 。 々 (U+30FC allowed under CSS line-break: normal)
         || cp == 0xFF0C || cp == 0xFF0E || cp == 0xFF01 || cp == 0xFF1F // ， ． ！ ？
-        || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF09                 // ： ； ）
+        || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF09 || cp == 0xFF3D || cp == 0xFF5D || cp == 0xFF60 // ： ； ） ］ ｝ ｠
         || cp == 0x3009 || cp == 0x300B || cp == 0x300D || cp == 0x300F // 〉 》 」 』
-        || cp == 0x3011 || cp == 0x3015 || cp == 0x30FB                 // 】 〕 ・
+        || cp == 0x3011 || cp == 0x3015 || cp == 0x3017 || cp == 0x3019 || cp == 0x301B // 】 〕 〗 〙 〛
+        || cp == 0x301E || cp == 0x301F || cp == 0x30FB // 〞 〟 ・
+        || cp == 0x2019 || cp == 0x201D || cp == 0x2025 || cp == 0x2026 // ’ ” ‥ …
+        || (cp >= 0xFE50 && cp <= 0xFE57 && cp != 0xFE53) || cp == 0xFE5A || cp == 0xFE5C || cp == 0xFE5E
 }
 
 pub fn text_is_kinsoku_no_end(cp: u32) -> bool {
-    (cp >= 0x0E40 && cp <= 0x0E44) // Thai leading vowels never break AFTER
-        || cp == 0xFF08 || cp == 0x3008 || cp == 0x300A || cp == 0x300C || cp == 0x300E || cp == 0x3010 || cp == 0x3014
+    (cp >= 0x0E40 && cp <= 0x0E44) || (cp >= 0x0EC0 && cp <= 0x0EC4) // Thai & Lao leading vowels
+        || cp == 0xFF08 || cp == 0xFF3B || cp == 0xFF5B || cp == 0xFF5F
+        || cp == 0x3008 || cp == 0x300A || cp == 0x300C || cp == 0x300E
+        || cp == 0x3010 || cp == 0x3014 || cp == 0x3016 || cp == 0x3018 || cp == 0x301A || cp == 0x301D
+        || cp == 0x2018 || cp == 0x201C
 }
 
 priv fn text_is_break_after(cp: u32) -> bool {

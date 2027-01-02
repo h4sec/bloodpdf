@@ -325,11 +325,19 @@ priv const HTML_TF_STOP_CELL: u32 = 32u32
 priv const HTML_TF_AUTO_CLOSE: u32 = 64u32
 // Allowed directly inside a table, so never foster parented.
 priv const HTML_TF_IN_TABLE: u32 = 128u32
+// HTML elements that trigger deduplicated unsupported-element warnings.
+priv const HTML_TF_UNSUPPORTED: u32 = 262144u32
+
+pub const HTML_WARN_VIDEO: u8 = 1u8
+pub const HTML_WARN_AUDIO: u8 = 2u8
+pub const HTML_WARN_CANVAS: u8 = 4u8
+pub const HTML_WARN_SCRIPT: u8 = 8u8
+pub const HTML_WARN_EXT_CSS: u8 = 16u8
 
 // The stop groups (`STOP_*`) the tag ends the scope of, above the `HTML_TF_*` bits.
 priv fn html_scope_stop_flags(t: str) -> u32 {
     if packed_str_has(";table;svg;body;html;", t) {
-        return 0xFFFF_FF00u32
+        return 0x0003_FF00u32
     }
     let f: u32 = 0u32
     if packed_str_has(";div;li;td;th;section;article;aside;header;footer;nav;main;blockquote;caption;", t) { f = f | STOP_P }
@@ -357,11 +365,14 @@ priv fn html_compute_tag_flags(s: str) -> u32 {
     if packed_str_has(";caption;colgroup;col;thead;tbody;tfoot;tr;td;th;script;style;template;form;table;", s) {
         f = f | HTML_TF_IN_TABLE
     }
+    if packed_str_has(";link;video;audio;canvas;script;", s) {
+        f = f | HTML_TF_UNSUPPORTED
+    }
     f
 }
 
 // Every tag html_compute_tag_flags knows. Their flags are worked out once, at compile time.
-priv const HTML_FLAGGED_TAGS: str = ";a;address;applet;area;article;aside;base;blockquote;body;br;button;caption;center;col;colgroup;dd;details;dialog;dir;div;dl;dt;embed;fieldset;figcaption;figure;footer;form;h1;h2;h3;h4;h5;h6;header;hgroup;hr;html;img;input;li;link;main;marquee;menu;meta;nav;object;ol;optgroup;option;p;param;pre;script;search;section;select;source;style;summary;svg;table;tbody;td;template;textarea;tfoot;th;thead;title;tr;track;ul;wbr;"
+priv const HTML_FLAGGED_TAGS: str = ";a;address;applet;area;article;aside;audio;base;blockquote;body;br;button;canvas;caption;center;col;colgroup;dd;details;dialog;dir;div;dl;dt;embed;fieldset;figcaption;figure;footer;form;h1;h2;h3;h4;h5;h6;header;hgroup;hr;html;img;input;li;link;main;marquee;menu;meta;nav;object;ol;optgroup;option;p;param;pre;script;search;section;select;source;style;summary;svg;table;tbody;td;template;textarea;tfoot;th;thead;title;tr;track;ul;video;wbr;"
 
 priv struct HtmlTagTable {
     start: [u16; 256]
@@ -442,6 +453,8 @@ priv struct HtmlBuilder {
     id_math: u16
     id_template: u16
     stream_lock_nodes_len: u64 = 0u64
+    unsupported_html_flags: u8 = 0u8
+    ext_stylesheets: Vec<str> = []
 }
 
 priv fn html_intern_str(mut pool: Vec<str>, mut flags: Vec<u32>, mut map: Map<str, u32>, s: str) -> u16 {
@@ -2172,6 +2185,9 @@ priv fn StreamingHtmlParser.step_on_str(mut p: StreamingHtmlParser, input: str, 
             }
 
             let tfl = p.builder.tag_flags[stored_tid.to_u64()]
+            if !in_svg && (tfl & HTML_TF_UNSUPPORTED) != 0u32 {
+                p.builder.record_unsupported_tag(tag_lower, attr_start, attr_len)
+            }
             let is_void = !in_svg && (tfl & HTML_TF_VOID) != 0u32
             // Foreign elements honor the slash. Keep HTML's non-void behavior outside math.
             let should_self_close = is_void || (self_closing &&
@@ -2317,6 +2333,157 @@ pub fn StreamingHtmlParser.styles(p: StreamingHtmlParser) -> [str] {
     p.builder.styles.view_of()
 }
 
+@inline(never)
+priv fn html_attr_has_token_ci(val: str, token: str) -> bool {
+    let n = val.len()
+    let tlen = token.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && html_is_space(val.byte(i)) { i += 1 }
+        let s = i
+        while i < n && !html_is_space(val.byte(i)) { i += 1 }
+        if i - s == tlen {
+            let v: view str = val[s..i]
+            if std.text.eq_ignore_ascii_case(v, token) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+@inline(never)
+priv fn html_is_js_script_type(raw: str) -> bool {
+    let n = raw.len()
+    let s: u64 = 0u64
+    while s < n && html_is_space(raw.byte(s)) { s += 1 }
+    let e = s
+    while e < n && raw.byte(e) != ';' { e += 1 }
+    while e > s && html_is_space(raw.byte(e - 1)) { e -= 1 }
+    if e == s {
+        return true
+    }
+    if e - s > 32u64 {
+        return false
+    }
+    let v: view str = raw[s..e]
+    let t = std.text.ascii_lower_str(v.to_owned())
+    t == "module"
+        || packed_str_has(";text/javascript;application/javascript;text/ecmascript;application/ecmascript;text/x-javascript;application/x-javascript;text/jscript;text/livescript;text/x-ecmascript;application/x-ecmascript;", t)
+        || t.starts_with("text/javascript1.")
+}
+
+@inline(never)
+priv fn HtmlBuilder.record_unsupported_tag(mut b: HtmlBuilder, tag_lower: str, attr_start: u32, attr_len: u32) {
+    if tag_lower == "video" {
+        b.unsupported_html_flags = b.unsupported_html_flags | HTML_WARN_VIDEO
+        return
+    }
+    if tag_lower == "audio" {
+        b.unsupported_html_flags = b.unsupported_html_flags | HTML_WARN_AUDIO
+        return
+    }
+    if tag_lower == "canvas" {
+        b.unsupported_html_flags = b.unsupported_html_flags | HTML_WARN_CANVAS
+        return
+    }
+    let start = attr_start.to_u64()
+    let end = start + attr_len.to_u64()
+    if tag_lower == "script" {
+        if (b.unsupported_html_flags & HTML_WARN_SCRIPT) != 0u8 {
+            return
+        }
+        let has_type = false
+        let is_js = true
+        let i = start
+        while i < end {
+            let a = b.attrs[i]
+            let aname: view str = b.tag_pool[a.name_id.to_u64()]
+            if aname == "type" {
+                has_type = true
+                let vs = a.val_start.to_u64()
+                let ve = vs + a.val_len.to_u64()
+                let val = std.text.from_utf8_lossy(b.text_buf.view_of()[vs..ve])
+                is_js = html_is_js_script_type(val)
+                break
+            }
+            i += 1
+        }
+        if !has_type || is_js {
+            b.unsupported_html_flags = b.unsupported_html_flags | HTML_WARN_SCRIPT
+        }
+        return
+    }
+    if tag_lower == "link" {
+        let is_ss = false
+        let href = ""
+        let i = start
+        while i < end {
+            let a = b.attrs[i]
+            let aname: view str = b.tag_pool[a.name_id.to_u64()]
+            if aname == "rel" {
+                let vs = a.val_start.to_u64()
+                let ve = vs + a.val_len.to_u64()
+                let val = std.text.from_utf8_lossy(b.text_buf.view_of()[vs..ve])
+                if html_attr_has_token_ci(val, "stylesheet") {
+                    is_ss = true
+                }
+            } else if aname == "href" {
+                let vs = a.val_start.to_u64()
+                let ve = vs + a.val_len.to_u64()
+                href = std.text.from_utf8_lossy(b.text_buf.view_of()[vs..ve]).trim()
+            }
+            i += 1
+        }
+        if !is_ss || href.is_empty() {
+            return
+        }
+        b.unsupported_html_flags = b.unsupported_html_flags | HTML_WARN_EXT_CSS
+        if b.ext_stylesheets.len() >= 8u64 {
+            return
+        }
+        let capped = if href.len() > 200u64 {
+            let cut: u64 = 200u64
+            while cut > 0u64 && html_is_utf8_cont(href.byte(cut)) {
+                cut -= 1u64
+            }
+            let prefix: view str = href[0..cut]
+            "${prefix}..."
+        } else {
+            move href
+        }
+        for existing in b.ext_stylesheets {
+            if existing == capped {
+                return
+            }
+        }
+        b.ext_stylesheets.push(move capped)
+    }
+}
+
+@inline(never)
+pub fn StreamingHtmlParser.collect_html_warnings(p: StreamingHtmlParser, mut warnings: Vec<str>) {
+    let flags = p.builder.unsupported_html_flags
+    if flags == 0u8 {
+        return
+    }
+    for href in p.builder.ext_stylesheets {
+        warnings.push("external stylesheet skipped (inline CSS or pass options.css): $href")
+    }
+    if (flags & HTML_WARN_VIDEO) != 0u8 {
+        warnings.push("embedded <video> element is not supported in PDF")
+    }
+    if (flags & HTML_WARN_AUDIO) != 0u8 {
+        warnings.push("embedded <audio> element is not supported in PDF")
+    }
+    if (flags & HTML_WARN_CANVAS) != 0u8 {
+        warnings.push("<canvas> element requires JavaScript and is not rendered in PDF")
+    }
+    if (flags & HTML_WARN_SCRIPT) != 0u8 {
+        warnings.push("<script> execution is not supported in PDF")
+    }
+}
+
 pub fn StreamingHtmlParser.disable_streaming(mut p: StreamingHtmlParser) {
     p.stream_disabled = true
 }
@@ -2333,6 +2500,7 @@ pub fn StreamingHtmlParser.preview_dom(p: StreamingHtmlParser) -> DomTree {
         tag_pool: p.builder.tag_pool.clone()
         styles: []
         meta: p.builder.meta.clone()
+        unsupported_html_flags: p.builder.unsupported_html_flags
     }
 }
 
@@ -2632,6 +2800,7 @@ pub fn StreamingHtmlParser.take_dom_for_batch(mut p: StreamingHtmlParser) -> Dom
         tag_pool: move tag_pool
         styles: move styles
         meta: move meta
+        unsupported_html_flags: p.builder.unsupported_html_flags
     }
 }
 
@@ -2729,6 +2898,7 @@ pub fn parse_html(input: str) -> DomTree {
         tag_pool: move p.builder.tag_pool
         styles: move p.builder.styles
         meta: move p.builder.meta
+        unsupported_html_flags: p.builder.unsupported_html_flags
     }
 }
 

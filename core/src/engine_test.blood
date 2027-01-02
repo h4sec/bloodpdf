@@ -5626,3 +5626,163 @@ test "test_pr323_meta_creator_producer_first_wins_and_pdfa_xmp_sync" {
     assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "<xmp:CreatorTool>")
     assert !engine_test_bytes_contains_ascii(a_empty.pdf_bytes.view_of(), "<pdf:Producer>")
 }
+
+test "engine deduplicated warnings for unsupported HTML elements in eager and streaming paths" {
+    let want_warns = [
+        "external stylesheet skipped (inline CSS or pass options.css): theme.css",
+        "embedded <video> element is not supported in PDF",
+        "embedded <audio> element is not supported in PDF",
+        "<canvas> element requires JavaScript and is not rendered in PDF",
+        "<script> execution is not supported in PDF",
+    ]
+
+    // 1. Eager render_html_to_pdf: deduplicated warnings + non-warning tags stay silent.
+    let eager_html = """
+        <!doctype html><html><head>
+          <link rel="stylesheet" href="theme.css">
+          <link rel="stylesheet" href="theme.css">
+          <link rel="icon" href="favicon.png">
+          <link rel="preconnect" href="https://cdn.example.com">
+          <link rel="canonical" href="https://example.com/">
+          <script type="application/ld+json">{"@context":"https://schema.org"}</script>
+        </head><body>
+          <video src="a.mp4"></video><video src="b.mp4"></video>
+          <audio src="a.mp3"></audio><audio src="b.mp3"></audio>
+          <canvas width="50" height="50"></canvas><canvas></canvas>
+          <script>window.x = 1;</script><script type="module">export {};</script>
+          <p>Body text</p>
+        </body></html>
+    """
+    let eager = render_html_to_pdf(eager_html, RenderOptions.default())
+    assert eager.page_count == 1u32
+    assert eager.warnings == want_warns
+
+    // 2. Clean HTML with only non-stylesheet <link>, data-block <script>, and inert <template> emits 0 warnings.
+    let silent_html = """
+        <!doctype html><html><head>
+          <link rel="icon" href="favicon.png">
+          <link rel="preconnect" href="https://cdn.example.com">
+          <link rel="canonical" href="https://example.com/">
+          <script type="application/ld+json">{"ok":true}</script>
+        </head><body>
+          <template><video></video><audio></audio><canvas></canvas><script>x()</script></template>
+          <p>Clean output</p>
+        </body></html>
+    """
+    let silent = render_html_to_pdf(silent_html, RenderOptions.default())
+    assert silent.page_count == 1u32
+    assert silent.warnings.is_empty()
+
+    // 3. StreamingRenderer active table-batch pipeline: warnings across Batch 0, Batch 1, and EOF tail.
+    let sb = std.bytes.Bytes.new()
+    sb.push_str("""
+        <!doctype html><html><head>
+          <link rel="stylesheet" href="theme.css">
+          <link rel="icon" href="favicon.png">
+          <style>@page { size: 400pt 260pt; margin: 20pt; } body { margin: 0; font-size: 9pt; } td { padding: 2pt; }</style>
+        </head><body><table><tbody>
+    """)
+    for i in 0u64..150u64 {
+        if i == 5u64 {
+            sb.push_str("<tr><td>Row 5 <video></video><audio></audio></td></tr>")
+        } else if i == 140u64 {
+            sb.push_str("<tr><td>Row 140 <video></video><canvas></canvas></td></tr>")
+        } else {
+            sb.push_str("<tr><td>Row ")
+            sb.push_u64(i)
+            sb.push_str("</td></tr>")
+        }
+    }
+    sb.push_str("</tbody></table><script>console.log(1)</script></body></html>")
+    let raw_stream = std.bytes.Bytes.into_vec(move sb)
+    let (_, spc, swarns, sinit) = eng_reg180_stream_pdf(raw_stream.view_of(), RenderOptions.default())
+    assert sinit > 0u64
+    assert spc >= 2u32
+    assert swarns == want_warns
+
+    // 4. StreamingRenderer active block-batch pipeline: warnings across block batches.
+    let bb = std.bytes.Bytes.new()
+    bb.push_str("""
+        <!doctype html><html><head>
+          <link rel="stylesheet" href="blocks.css">
+          <style>@page { size: 400pt 260pt; margin: 20pt; } body { margin: 0; font-size: 9pt; }</style>
+        </head><body>
+    """)
+    for i in 0u64..150u64 {
+        if i == 3u64 {
+            bb.push_str("<p>Block 3 <audio></audio></p>")
+        } else if i == 145u64 {
+            bb.push_str("<p>Block 145 <canvas></canvas><audio></audio></p>")
+        } else {
+            bb.push_str("<p>Block ")
+            bb.push_u64(i)
+            bb.push_str("</p>")
+        }
+    }
+    bb.push_str("</body></html>")
+    let raw_blk = std.bytes.Bytes.into_vec(move bb)
+    let (_, bpc, bwarns, binit) = eng_reg180_stream_pdf(raw_blk.view_of(), RenderOptions.default())
+    assert binit > 0u64
+    assert bpc >= 2u32
+    assert bwarns == [
+        "external stylesheet skipped (inline CSS or pass options.css): blocks.css",
+        "embedded <audio> element is not supported in PDF",
+        "<canvas> element requires JavaScript and is not rendered in PDF",
+    ]
+
+    // 5. Batch 0 abort fallback must not duplicate HTML warnings.
+    let ab = std.bytes.Bytes.new()
+    ab.push_str("""
+        <!doctype html><html><head>
+          <link rel="stylesheet" href="abort.css">
+          <style>@page { size: 400pt 260pt; margin: 20pt; } body { margin: 0; font-size: 9pt; column-count: 2; }</style>
+        </head><body><video></video>
+    """)
+    for i in 0u64..135u64 {
+        ab.push_str("<p>P")
+        ab.push_u64(i)
+        ab.push_str("</p>")
+    }
+    ab.push_str("</body></html>")
+    let raw_abort = std.bytes.Bytes.into_vec(move ab)
+    let (_, apc, awarns, ainit) = eng_reg180_stream_pdf(raw_abort.view_of(), RenderOptions.default())
+    assert ainit == 0u64
+    assert apc >= 1u32
+    assert awarns == [
+        "external stylesheet skipped (inline CSS or pass options.css): abort.css",
+        "embedded <video> element is not supported in PDF",
+    ]
+}
+
+test "engine std14 missing glyph warning for Whangarei macron with no registered TTF" {
+    // 1. Eager path with NO registered TTF: Māori macron 'ā' (U+0101) emits deduplicated warning.
+    let eager = render_html_to_pdf(
+        "<!doctype html><html><body><p>Whang\u{0101}rei to Whang\u{0101}rei</p></body></html>",
+        RenderOptions.default(),
+    )
+    assert eager.page_count == 1u32
+    assert eager.warnings == ["no glyph for U+0101"]
+
+    // 2. Pure WinAnsi characters with NO registered TTF emit 0 warnings.
+    let winansi = render_html_to_pdf(
+        "<!doctype html><html><body><p>Caf\u{00E9} \u{20AC}100 \u{2014} OK</p></body></html>",
+        RenderOptions.default(),
+    )
+    assert winansi.page_count == 1u32
+    assert winansi.warnings.is_empty()
+
+    // 3. Active StreamingRenderer path (150-row table) with NO registered TTF: deduplicated once.
+    let sb = std.bytes.Bytes.new()
+    sb.push_str("<!doctype html><html><head><style>@page{size:400pt 260pt;margin:20pt}body{margin:0;font-size:9pt}td{padding:2pt}</style></head><body><table><tbody>")
+    for i in 0u64..150u64 {
+        sb.push_str("<tr><td>Whang\u{0101}rei ")
+        sb.push_u64(i)
+        sb.push_str("</td></tr>")
+    }
+    sb.push_str("</tbody></table></body></html>")
+    let raw = std.bytes.Bytes.into_vec(move sb)
+    let (_, spc, swarns, sinit) = eng_reg180_stream_pdf(raw.view_of(), RenderOptions.default())
+    assert sinit > 0u64
+    assert spc >= 2u32
+    assert swarns == ["no glyph for U+0101"]
+}

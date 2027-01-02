@@ -16,6 +16,71 @@ pub struct TagNode {
 pub struct TagTree {
     pub nodes: Vec<TagNode>
     pub lang: str
+    priv pinned_end: u32 = 0u32
+    priv evicted_base: u32 = 0u32
+    priv pinned_obj_ids: Vec<u32> = []
+    priv pinned_flushed_kids: Vec<Vec<u32>> = []
+    // Flat 4-u32 tuples: (owner, page_id, stm_id, mcid) for pinned nodes painted on flushed pages.
+    priv pinned_refs: Vec<u32> = []
+}
+
+pub fn TagTree.logical_len(tree: TagTree) -> u32 {
+    if tree.pinned_end == 0u32 {
+        tree.nodes.len().to_u32()
+    } else {
+        tree.evicted_base + (tree.nodes.len() - tree.pinned_end.to_u64()).to_u32()
+    }
+}
+
+pub fn TagTree.phys_idx(tree: TagTree, logical_id: u32) -> u64 {
+    if tree.pinned_end == 0u32 || logical_id < tree.pinned_end {
+        logical_id.to_u64()
+    } else {
+        tree.pinned_end.to_u64() + (logical_id - tree.evicted_base).to_u64()
+    }
+}
+
+pub fn TagTree.is_resident(tree: TagTree, logical_id: u32) -> bool {
+    if tree.pinned_end == 0u32 {
+        logical_id.to_u64() < tree.nodes.len()
+    } else if logical_id < tree.pinned_end {
+        logical_id.to_u64() < tree.nodes.len()
+    } else {
+        logical_id >= tree.evicted_base && logical_id < tree.logical_len()
+    }
+}
+
+pub fn TagTree.init_streaming_pin(mut tree: TagTree, pinned_end: u32) -> () {
+    let pe = pinned_end.to_u64()
+    if pe < 2u64 || pe > tree.nodes.len() {
+        return
+    }
+    tree.pinned_end = pinned_end
+    tree.evicted_base = pinned_end
+    tree.pinned_obj_ids = Vec.filled<u32>(pe, 0u32)
+    tree.pinned_flushed_kids = []
+    tree.pinned_refs = []
+    for _ in 0..pe {
+        tree.pinned_flushed_kids.push([])
+    }
+}
+
+pub fn TagTree.evict_range(mut tree: TagTree, flush_end: u32) -> () {
+    if tree.pinned_end == 0u32 || flush_end <= tree.evicted_base {
+        return
+    }
+    let drop_n = (flush_end - tree.evicted_base).to_u64()
+    let pin = tree.pinned_end.to_u64()
+    let total = tree.nodes.len()
+    if pin + drop_n > total {
+        return
+    }
+    let keep_tail = total - (pin + drop_n)
+    for k in 0..keep_tail {
+        tree.nodes[pin + k] = std.mem.replace(mut tree.nodes[pin + drop_n + k], TagNode.new(0u32, "", false))
+    }
+    tree.nodes.truncate(pin + keep_tail)
+    tree.evicted_base = flush_end
 }
 
 priv fn TagNode.new(parent: u32, move role: str, repeat: bool) -> TagNode {
@@ -317,7 +382,7 @@ priv fn TagTree.finish_row_spans(mut tree: TagTree, start: u64) {
             let count = remaining.lookup(parent) ?? 0u32
             remaining.insert(parent, count + 1u32)
         } else if tree.nodes[i].row_span == 0u32 {
-            let group = tree.nodes[parent.to_u64()].parent
+            let group = tree.nodes[tree.phys_idx(parent)].parent
             tree.nodes[i].row_span = 1u32 + (remaining.lookup(group) ?? 0u32)
         }
     }
@@ -352,7 +417,7 @@ pub fn TagTree.append_dom(
         // through an entire artifact subtree, including across batch boundaries.
         if n.kind == NodeKind.Comment || n.parent.to_u64() >= i { continue }
         let parent = dom.nodes[n.parent.to_u64()].pdf_tag_id
-        if parent == 0u32 || parent.to_u64() >= tree.nodes.len() { continue }
+        if parent == 0u32 || !tree.is_resident(parent) { continue }
         if n.is_svg && dom.nodes[n.parent.to_u64()].is_svg { continue }
         let sid = if i < node_style.len() { node_style[i].to_u64() } else { 0u64 }
         let styled = sid < pool.styles.len()
@@ -369,8 +434,13 @@ pub fn TagTree.append_dom(
         }
         // The list marker is painted on the li itself. DOM children belong
         // to the LBody immediately following that marker's Lbl.
-        if tree.nodes[parent.to_u64()].role == "Lbl" { parent += 1u32 }
-        let repeat = tree.nodes[parent.to_u64()].repeat
+        let p_phys = tree.phys_idx(parent)
+        if tree.nodes[p_phys].role == "Lbl" {
+            parent += 1u32
+            if !tree.is_resident(parent) { continue }
+            p_phys = tree.phys_idx(parent)
+        }
+        let repeat = tree.nodes[p_phys].repeat
         let hidden = styled && pool.styles[sid].visibility != Visibility.Visible
         if n.kind == NodeKind.Text {
             if !hidden {
@@ -379,14 +449,15 @@ pub fn TagTree.append_dom(
                 // Decorated runs are painted in separate boxes, potentially
                 // after the surrounding line. Keep their DOM order explicit.
                 let ps = if n.parent.to_u64() < node_style.len() { node_style[n.parent.to_u64()].to_u64() } else { 0u64 }
-                let last = tree.nodes.len() - 1u64
-                if last.to_u32() == last_text && tree.nodes[last].parent == parent
+                let last_phys = tree.nodes.len() - 1u64
+                let last_id = tree.logical_len() - 1u32
+                if last_id == last_text && tree.nodes[last_phys].parent == parent
                     && ps < pool.styles.len() && last_style < pool.styles.len()
                     && tag_same_paint_layer(pool.styles[last_style], pool.styles[ps]) {
-                    dom.nodes[i].pdf_tag_id = last.to_u32()
+                    dom.nodes[i].pdf_tag_id = last_id
                 } else {
                     last_style = ps
-                    last_text = tree.nodes.len().to_u32()
+                    last_text = tree.logical_len()
                     dom.nodes[i].pdf_tag_id = last_text
                     tree.nodes.push(TagNode.new(parent, "Span", repeat))
                 }
@@ -460,8 +531,8 @@ pub fn TagTree.append_dom(
             }
         } else if node.role == "TH" || node.role == "TD" {
             tag_cell_attrs(mut node, dom, id)
-            let group = tree.nodes[parent.to_u64()].parent.to_u64()
-            if node.role == "TH" && node.scope.is_empty() && tree.nodes[group].role == "THead" {
+            let group = tree.nodes[p_phys].parent
+            if node.role == "TH" && node.scope.is_empty() && tree.is_resident(group) && tree.nodes[tree.phys_idx(group)].role == "THead" {
                 node.scope = "Column"
             }
             if node.row_span == 0u32 { open_spans = true }
@@ -481,12 +552,12 @@ pub fn TagTree.append_dom(
         } else if !aria_name.is_empty() {
             node.alt = move aria_name
         }
-        let tag_id = tree.nodes.len().to_u32()
+        let tag_id = tree.logical_len()
         let list_item = node.role == "LI"
         dom.nodes[i].pdf_tag_id = tag_id
         tree.nodes.push(move node)
         if list_item {
-            dom.nodes[i].pdf_tag_id = tree.nodes.len().to_u32()
+            dom.nodes[i].pdf_tag_id = tree.logical_len()
             tree.nodes.push(TagNode.new(tag_id, "Lbl", repeat))
             tree.nodes.push(TagNode.new(tag_id, "LBody", repeat))
         }

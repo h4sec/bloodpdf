@@ -3795,14 +3795,10 @@ priv fn emit_type3_text_run(
     b_str(mut s, "q\n")
     push_color_gs(mut w, mut tr, mut s, run.color)
     let has_actual_text = run.actual_text && !run.text.is_empty()
-    if has_actual_text {
-        push_actual_text_bdc(mut s, run.text)
-    }
     push_rgb_rg(mut s, run.color)
     push_rgb_RG(mut s, run.color)
     push_font_tf(mut s, "BT\n/B", t3_idx, run.font_size)
-    let marked = tr.tagged && !tr.in_figure
-    if marked { begin_mark(mut tr, mut s, run.tag_id) }
+    let emc = begin_text_mark(mut tr, mut s, run.tag_id, has_actual_text, run.text)
     if run.letter_spacing != 0.0 {
         push_num_6(mut s, run.letter_spacing)
         b_str(mut s, " Tc\n")
@@ -3889,10 +3885,8 @@ priv fn emit_type3_text_run(
             mc_idx += 1u64
         }
     }
-    if marked { b_str(mut s, "EMC\n") }
-    b_str(mut s, "ET\n")
-    if has_actual_text { b_str(mut s, "EMC\n") }
-    b_str(mut s, "Q\n")
+    if emc { b_str(mut s, "EMC\n") }
+    b_str(mut s, "ET\nQ\n")
 }
 
 // The marks with a position of their own, after a run that was placed with `Tm`.
@@ -4080,7 +4074,7 @@ priv fn emit_text_run(
     }
     let has_alpha = (has_fill && run.color.a < 255) || (has_stroke && stroke_a < 0.999)
     let has_actual_text = run.actual_text && !run.text.is_empty()
-    let isolated = is_invisible || has_alpha || has_actual_text || has_stroke || has_oblique
+    let isolated = is_invisible || has_alpha || has_stroke || has_oblique
     let need_q = is_invisible || has_alpha || has_stroke || has_oblique
     if isolated {
         end_text_if_open(mut st, mut s)
@@ -4090,9 +4084,6 @@ priv fn emit_text_run(
         if has_alpha {
             let gs_idx = get_or_add_gs(mut w, mut tr, fill_a, stroke_a)
             push_gs_op(mut s, gs_idx)
-        }
-        if has_actual_text {
-            push_actual_text_bdc(mut s, run.text)
         }
         if has_fill {
             push_rgb_rg(mut s, run.color)
@@ -4120,8 +4111,7 @@ priv fn emit_text_run(
         ensure_text_font(mut st, mut s, run.font_id, run.font_size)
     }
 
-    let marked = tr.tagged && !tr.in_figure
-    if marked { begin_mark(mut tr, mut s, run.tag_id) }
+    let emc = begin_text_mark(mut tr, mut s, run.tag_id, has_actual_text, run.text)
     if run.letter_spacing != 0.0 {
         push_num_6(mut s, run.letter_spacing)
         b_str(mut s, " Tc\n")
@@ -4171,15 +4161,12 @@ priv fn emit_text_run(
         }
         if hide_marks { b_str(mut s, "0 Tr\n") }
     }
-    if marked { b_str(mut s, "EMC\n") }
+    if emc { b_str(mut s, "EMC\n") }
     if isolated {
         if has_stroke {
             b_str(mut s, "0 Tr\n")
         }
         b_str(mut s, "ET\n")
-        if has_actual_text {
-            b_str(mut s, "EMC\n")
-        }
         if need_q {
             b_str(mut s, "Q\n")
         } else {
@@ -6533,7 +6520,10 @@ pub struct StreamingPdfWriter {
     priv tags: TagTree
     priv std_cfg: PdfStandardConfig
     priv pdf_id_hex: str = ""
-    priv packed: Vec<(u32, u16)> = []
+    priv has_packed: bool = false
+    priv pending_tag_objs: Vec<PdfObject> = []
+    priv parent_tree_arr_ids: Vec<u32> = []
+    priv flushed_sources_cursor: u64 = 0u64
     priv page_owners: Vec<u32> = []
     priv w: PdfWriter
     priv out: std.bytes.Bytes
@@ -7135,7 +7125,7 @@ pub fn StreamingPdfWriter.write_trailer_and_eof_with_named(
         sw.pdf_id_hex = hb.into_str_lossy()
     }
 
-    if !sw.packed.is_empty() {
+    if sw.has_packed {
         write_xref_stream(mut sw)
         return
     }

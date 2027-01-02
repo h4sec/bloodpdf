@@ -441,6 +441,7 @@ priv fn render_dom_impl(
     warn_accessibility_issues(tags, meta, std_cfg, mut warnings)
     fonts.collect_missing_glyph_warnings(mut warnings)
     fonts.collect_variable_font_warnings(mut warnings)
+    fonts.collect_unshaped_script_warnings(mut warnings)
     if register_option_fonts {
         fonts = FontRegistry.new()
     }
@@ -868,6 +869,7 @@ pub fn StreamingRenderer.finish_step_with_registries(
             r.fallback_page_count = res.page_count
             r.measurements = move res.measurements
             merge_layout_warnings(mut r.warnings, move res.warnings)
+            r.parser.collect_html_warnings(mut r.warnings)
             r.finish_stage = 3u8
             return false
         }
@@ -954,6 +956,8 @@ pub fn StreamingRenderer.finish_step_with_registries(
     warn_accessibility_issues(r.tags, r.meta, std_cfg, mut r.warnings)
     fonts.collect_missing_glyph_warnings(mut r.warnings)
     fonts.collect_variable_font_warnings(mut r.warnings)
+    fonts.collect_unshaped_script_warnings(mut r.warnings)
+    r.parser.collect_html_warnings(mut r.warnings)
     if r.register_option_fonts {
         fonts = FontRegistry.new()
     }

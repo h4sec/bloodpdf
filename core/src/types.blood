@@ -377,6 +377,7 @@ pub struct DomTree {
     pub root_font_size: f64 = 16.0
     // The root element when this is an SVG document, whose font size `rem` counts from.
     pub svg_root: u32 = DOM_NONE
+    pub unsupported_html_flags: u8 = 0u8
 }
 
 pub fn DomTree.node_tag(tree: DomTree, node_id: u32) -> str {
