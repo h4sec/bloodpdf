@@ -3107,6 +3107,11 @@ priv fn build_to_unicode_cmap_with_seqs(entries: [GlyphUnicodeEntry], seqs: [str
                         }
                     }
                 }
+            } else if e.codepoint == 0xFB03 || e.codepoint == 0xFB04 {
+                // ffi / ffl: three letters back, as for ff, fi and fl below
+                font_push_hex4(mut out, 0x0066u16)
+                font_push_hex4(mut out, 0x0066u16)
+                font_push_hex4(mut out, if e.codepoint == 0xFB03 { 0x0069u16 } else { 0x006Cu16 })
             } else {
                 let (h1, h2): (u16, u16) = if e.codepoint == 0xFB01 { (0x0066u16, 0x0069u16) }
                     else if e.codepoint == 0xFB02 { (0x0066u16, 0x006Cu16) }
@@ -4232,6 +4237,14 @@ priv fn font_liga_to_unicode_cp(cp1: u32, cp2: u32) -> u32 {
     else if cp1 == 0x0578u32 && cp2 == 0x0582u32 { 0xE578u32 } // Armenian ու
     else if cp1 < 0x8000u32 && cp2 < 0x8000u32 { LIGA_PAIR_FLAG | (cp1 << 15) | cp2 } // any other pair (ti, tt, ft, ...)
     else { cp1 }
+}
+
+// The ToUnicode character of a 3-letter ligature: U+FB03 / U+FB04 for ffi / ffl (written
+// back as three letters), else 0: the letters have no single character
+priv fn font_liga3_to_unicode_cp(cp1: u32, cp2: u32, cp3: u32) -> u32 {
+    if cp1 == 102u32 && cp2 == 102u32 && cp3 == 105u32 { 0xFB03u32 }
+    else if cp1 == 102u32 && cp2 == 102u32 && cp3 == 108u32 { 0xFB04u32 }
+    else { 0u32 }
 }
 
 // Zero-alloc inline UTF-8 codepoint decoder for str byte slices
@@ -6055,10 +6068,25 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                         let cp2 = cps[span.start + k + 1]
                         let g2 = ttf_cmap_lookup(ttf, cp2)
                         let lkey = (gid.to_u32() << 16) | g2.to_u32()
-                        if font_lookup_gsub_liga(ttf.gsub_ligas.view_of(), lkey) is .Some(ent) {
-                            gid = ent.lig_gid
-                            to_uni = font_liga_to_unicode_cp(cp, cp2)
-                            step = 2
+                        // ffi / ffl first, as in measure_text and shape_run_into (other 3-glyph
+                        // ligatures need their letters interned, which this shaper cannot do)
+                        let matched3 = false
+                        if k + 2 < slen && !ttf.gsub_ligas3.is_empty() && !text_is_combining_mark(cps[span.start + k + 2]) {
+                            let cp3 = cps[span.start + k + 2]
+                            let lig_cp = font_liga3_to_unicode_cp(cp, cp2, cp3)
+                            if lig_cp != 0u32 && font_lookup_gsub_liga3(ttf.gsub_ligas3.view_of(), lkey, ttf_cmap_lookup(ttf, cp3)) is .Some(lg3) {
+                                gid = lg3
+                                to_uni = lig_cp
+                                step = 3
+                                matched3 = true
+                            }
+                        }
+                        if !matched3 {
+                            if font_lookup_gsub_liga(ttf.gsub_ligas.view_of(), lkey) is .Some(ent) {
+                                gid = ent.lig_gid
+                                to_uni = font_liga_to_unicode_cp(cp, cp2)
+                                step = 2
+                            }
                         }
                     }
                     items.push(ShapedGlyphItem {
@@ -7200,12 +7228,11 @@ pub fn FontRegistry.shape_run_into(
                         let g3 = ttf_cmap_lookup(reg.ttfs[idx].ttf, cp3)
                         if font_lookup_gsub_liga3(reg.ttfs[idx].ttf.gsub_ligas3.view_of(), lkey, g3) is .Some(lg3) {
                             cur_orig_gid = lg3
-                            to_uni_cp = if cp == 102 && cp2 == 102 && cp3 == 105 { 0xFB03u32 }
-                                else if cp == 102 && cp2 == 102 && cp3 == 108 { 0xFB04u32 }
-                                else {
-                                    let seq: view str = text[pos..after3]
-                                    TO_UNI_SEQ_FLAG | font_intern_to_unicode_seq(mut reg.ttfs[idx], seq.to_owned())
-                                }
+                            let lig_cp = font_liga3_to_unicode_cp(cp, cp2, cp3)
+                            to_uni_cp = if lig_cp != 0u32 { lig_cp } else {
+                                let seq: view str = text[pos..after3]
+                                TO_UNI_SEQ_FLAG | font_intern_to_unicode_seq(mut reg.ttfs[idx], seq.to_owned())
+                            }
                             cur_ascii = 0u8
                             advance_pos = after3
                             is_liga = true

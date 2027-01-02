@@ -3688,3 +3688,169 @@ test "test_reg190_kern_single_subtable_u16_overflow_pairs" {
     assert font_lookup_kern_raw(k2_vec.view_of(), subs2.view_of(), (1u32 << 16) | 3u32) == -5i16
     assert font_lookup_kern_raw(k2_vec.view_of(), subs2.view_of(), (10921u32 << 16) | 3u32) == -25i16
 }
+
+// Glyphs: 0 .notdef (500), 1 'f' (300), 2 'i' (250), 3 ffi ligature (700), 4 'l' (250),
+// 5 space (250), 6 fi ligature (500), upem 1000; GSUB 'liga': f f i -> ffi, f i -> fi (no ff)
+priv fn font_test_build_ffi_ttf() -> Vec<u8> {
+    font_test_build_ffi_ttf_with(0u64)
+}
+
+// As font_test_build_ffi_ttf, plus glyphs 7..26 (no advance, no character) and `extra` other
+// 3-glyph ligatures f + g2 + g3 (g2, g3 in 7..26) before ffi in the LigatureSet of 'f'
+priv fn font_test_build_ffi_ttf_with(extra: u64) -> Vec<u8> {
+    let num_glyphs: u16 = 27
+    let advs: [u16; 7] = [500, 300, 250, 700, 250, 250, 500]
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32)
+    head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16)
+    head.push_u16_be(1000u16)
+    for _ in 0..16 { head.push_byte(0) }
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(1000u16); head.push_u16_be(1000u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16)
+    head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32)
+    hhea.push_u16_be(800u16); hhea.push_u16_be(65336u16); hhea.push_u16_be(0u16)
+    hhea.push_u16_be(700u16); hhea.push_u16_be(0u16); hhea.push_u16_be(0u16); hhea.push_u16_be(700u16)
+    hhea.push_u16_be(1u16); hhea.push_u16_be(0u16); hhea.push_u16_be(0u16)
+    for _ in 0..5 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(num_glyphs)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0000_5000u32)
+    maxp.push_u16_be(num_glyphs)
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..num_glyphs.to_u64() {
+        hmtx.push_u16_be(if i < 7u64 { advs[i] } else { 0u16 })
+        hmtx.push_u16_be(0u16)
+    }
+    let loca = std.bytes.Bytes.new()
+    for _ in 0u64..(num_glyphs.to_u64() + 1u64) { loca.push_u32_be(0u32) }
+    let glyf = std.bytes.Bytes.new()
+    glyf.push_u32_be(0u32)
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 5, codepoint: 0x20 },
+        GlyphUnicodeEntry { gid: 1, codepoint: 0x66 },
+        GlyphUnicodeEntry { gid: 2, codepoint: 0x69 },
+        GlyphUnicodeEntry { gid: 4, codepoint: 0x6C },
+    ]
+    let cmap_bytes = font_build_subset_cmap(entries.view_of())
+    // GSUB: Header(10), ScriptList(4) at 10, FeatureList at 14 ('liga', Feature at +8), LookupList
+    // at 28 (Lookup at +4), Lookup at 32 (type 4, subtable at +8), LigatureSubst at 40 (coverage
+    // at +8, LigatureSet at +14), Coverage at 48 (glyph 1), LigatureSet at 54 (ffi at +6, fi at +14)
+    let gsub = std.bytes.Bytes.new()
+    gsub.push_u32_be(0x0001_0000u32)
+    gsub.push_u16_be(10u16); gsub.push_u16_be(14u16); gsub.push_u16_be(28u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(108, 105, 103, 97)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(4u16)
+    gsub.push_u16_be(4u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(14u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // LigatureSet: the extra ligatures, then ffi, then fi
+    let set_n = extra + 2u64
+    gsub.push_u16_be(set_n.to_u16())
+    let first = 2u64 + set_n * 2u64
+    for k in 0u64..set_n { gsub.push_u16_be((first + k * 8u64).to_u16()) }
+    for k in 0u64..extra {
+        gsub.push_u16_be(3u16); gsub.push_u16_be(3u16)
+        gsub.push_u16_be((7u64 + k / 20u64).to_u16()); gsub.push_u16_be((7u64 + k % 20u64).to_u16())
+    }
+    gsub.push_u16_be(3u16); gsub.push_u16_be(3u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+    gsub.push_u16_be(6u16); gsub.push_u16_be(2u16); gsub.push_u16_be(2u16)
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 83, 85, 66), data: gsub.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap_bytes },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "font forms the 3-glyph ffi ligature like HarfBuzz liga" {
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "FfiSynth", weight: 400, style: FontStyle.Normal, data: font_test_build_ffi_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    // 12pt = 16px: FreeType's 16.16 x_scale makes it a hair over 0.012pt per 1/1000 em
+    let k = font_adv_pt_per_unit(12.0, 1000u16)
+    // ffi is one 700-unit glyph (not f + fi = 800); fi stays a 2-glyph ligature; ffl has none
+    assert std.f64.abs(reg.measure_text(fid, "ffi", 12.0, 0.0) - 700.0 * k) < 1.0e-9
+    assert std.f64.abs(reg.measure_text(fid, "fi", 12.0, 0.0) - 500.0 * k) < 1.0e-9
+    assert std.f64.abs(reg.measure_text(fid, "ffl", 12.0, 0.0) - 850.0 * k) < 1.0e-9
+    assert std.f64.abs(reg.measure_text(fid, "fffi", 12.0, 0.0) - 1000.0 * k) < 1.0e-9
+    let run = reg.shape_run(fid, "ffi ffi", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run.gids.len() == 3u64
+    assert run.text == "ffi ffi"
+    assert std.f64.abs(run.width - 1650.0 * k) < 1.0e-6
+    // letter-spacing turns ligatures off (Chrome); subpixel advances are an exact 0.012pt per unit
+    assert std.f64.abs(reg.measure_text(fid, "ffi", 12.0, 1.0) - (850.0 * 0.012 + 3.0)) < 1.0e-9
+}
+
+test "the ffi and ffl ligatures map back to their three letters in ToUnicode" {
+    let entries: Vec<GlyphUnicodeEntry> = [
+        GlyphUnicodeEntry { gid: 3, codepoint: 0xFB03u32 }, // ffi
+        GlyphUnicodeEntry { gid: 7, codepoint: 0xFB04u32 }, // ffl
+        GlyphUnicodeEntry { gid: 6, codepoint: 0xFB01u32 }, // fi
+    ]
+    let cmap = build_to_unicode_cmap(entries.view_of())
+    assert cmap.contains("<0003> <006600660069>")
+    assert cmap.contains("<0007> <00660066006C>")
+    assert cmap.contains("<0006> <00660069>")
+    assert !cmap.contains("FB03") && !cmap.contains("FB04")
+
+    // The glyph shaped for "office" is written back as f f i in the font's ToUnicode CMap
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "FfiSynth", weight: 400, style: FontStyle.Normal, data: font_test_build_ffi_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let _ = reg.shape_run(fid, "ffi", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    let found = false
+    for e in reg.ttfs[0].to_unicode { if e.codepoint == 0xFB03u32 { found = true } }
+    assert found
+    assert build_to_unicode_cmap(reg.ttfs[0].to_unicode.view_of()).contains("<006600660069>")
+}
+
+test "ffi is formed after any number of other 3-glyph ligatures of f" {
+    for extra in [1u64, 64u64, 200u64] {
+        let reg = FontRegistry.new()
+        let fid = try {
+            reg.register_ttf_owned(FontInput { family: "FfiSynth", weight: 400, style: FontStyle.Normal, data: font_test_build_ffi_ttf_with(extra) })?
+        } catch { PdfError { .. } => { assert false; return } }
+        let k = font_adv_pt_per_unit(12.0, 1000u16)
+        assert std.f64.abs(reg.measure_text(fid, "ffi", 12.0, 0.0) - 700.0 * k) < 1.0e-9
+        assert reg.shape_run(fid, "ffi", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0).gids.len() == 1u64
+        // every 3-glyph ligature is kept: the extra ones and ffi
+        assert reg.ttfs[0].ttf.gsub_ligas3.len() == extra + 1u64
+    }
+}
+
+test "ffi is formed and written back as three letters in text that needs complex shaping" {
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "FfiSynth", weight: 400, style: FontStyle.Normal, data: font_test_build_ffi_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let k = font_adv_pt_per_unit(12.0, 1000u16)
+    // A combining mark sends the text to the complex shaper. The font has an ffi ligature
+    // (700) but none for ffl (f + f + l = 850), and no ff: without the 3-glyph lookup ffi
+    // would be f + fi = 800.
+    let ffi = "ffi\u{0301}"
+    let ffl = "ffl\u{0301}"
+    assert font_needs_complex_shaping(ffi)
+    assert std.f64.abs(reg.measure_text(fid, ffl, 12.0, 0.0) - reg.measure_text(fid, ffi, 12.0, 0.0) - 150.0 * k) < 1.0e-9
+    let run = reg.shape_run(fid, ffi, 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run.text == ffi
+    let found = false
+    for e in reg.ttfs[0].to_unicode { if e.codepoint == 0xFB03u32 { found = true } }
+    assert found
+    assert build_to_unicode_cmap(reg.ttfs[0].to_unicode.view_of()).contains("<006600660069>")
+}
