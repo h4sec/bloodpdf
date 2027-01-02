@@ -220,6 +220,8 @@ priv struct IntrinsicWidths {
     leading_break: bool = false
     leading_space_w: f64 = 0.0
     trailing_space_w: f64 = 0.0
+    has_content: bool = true
+    trailing_break: bool = false
 }
 
 priv fn atomic_intrinsic(min_w: f64, max_w: f64) -> IntrinsicWidths {
@@ -3346,21 +3348,16 @@ priv fn push_intrinsic_inline_piece(
     mut inline_widths: IntrinsicWidths,
     mut cur_inline_max: f64,
     mut has_inline_content: bool,
+    mut has_text_content: bool,
     mut pending_space_w: f64,
+    mut pending_space_breaks: bool,
     mut indent_w: f64,
     piece: IntrinsicWidths,
 ) -> () {
-    if piece.max_w == 0.0 && piece.min_w == 0.0 {
-        if !piece.unbroken || piece.leading_break {
-            if !has_inline_content && is_inline_elem && piece.leading_break {
-                inline_widths.leading_break = true
-            }
-            inline_widths.last_w = 0.0
-            inline_widths.unbroken = false
-        }
+    if !piece.has_content || (piece.max_w == 0.0 && piece.min_w == 0.0) {
         let piece_sp = if piece.leading_space_w > 0.0 { piece.leading_space_w } else { piece.trailing_space_w }
         if piece_sp > 0.0 {
-            if has_inline_content {
+            if has_text_content {
                 if pending_space_w == 0.0 {
                     pending_space_w = piece_sp
                 }
@@ -3368,15 +3365,70 @@ priv fn push_intrinsic_inline_piece(
                 inline_widths.leading_space_w = piece_sp
             }
         }
+        if !piece.has_content && (piece.leading_break || piece.trailing_break) {
+            pending_space_breaks = true
+            if !has_text_content && is_inline_elem {
+                inline_widths.trailing_break = true
+            }
+        }
+        if piece.max_w == 0.0 && piece.min_w == 0.0 {
+            if !piece.unbroken || piece.leading_break {
+                if !has_inline_content && is_inline_elem && piece.leading_break {
+                    inline_widths.leading_break = true
+                }
+                inline_widths.last_w = 0.0
+                inline_widths.unbroken = false
+            }
+            return
+        }
+        // Empty inline element with chrome (padding/border/margin): contributes width
+        // without flushing pending_space_w or marking text content present.
+        if !has_inline_content && !seen_break {
+            if indent_w != 0.0 {
+                let p = piece
+                p.leading_break = false
+                inline_widths = IntrinsicWidths {
+                    min_w: indent_w, max_w: indent_w,
+                    first_w: indent_w, last_w: indent_w,
+                    rest_min_w: 0.0, unbroken: true,
+                }
+                cur_inline_max = cur_inline_max + indent_w
+                indent_w = 0.0
+                append_inline_min(mut inline_widths, p)
+            } else if is_inline_elem {
+                let had_lead = inline_widths.leading_break
+                let had_lead_sp = inline_widths.leading_space_w
+                let had_trail_brk = inline_widths.trailing_break
+                inline_widths = piece
+                if had_lead {
+                    inline_widths.leading_break = true
+                    inline_widths.unbroken = false
+                }
+                if had_lead_sp > 0.0 {
+                    inline_widths.leading_space_w = had_lead_sp
+                }
+                if had_trail_brk {
+                    inline_widths.trailing_break = true
+                }
+            } else {
+                let p = piece
+                p.leading_break = false
+                inline_widths = p
+            }
+        } else {
+            append_inline_min(mut inline_widths, piece)
+        }
+        cur_inline_max = cur_inline_max + piece.max_w
+        has_inline_content = true
         return
     }
-    if has_inline_content {
+    if has_text_content {
         if pending_space_w == 0.0 && piece.leading_space_w > 0.0 {
             pending_space_w = piece.leading_space_w
         }
         if pending_space_w > 0.0 {
             cur_inline_max = cur_inline_max + pending_space_w
-            if !piece.leading_break && (inline_widths.unbroken || inline_widths.last_w > 0.0) {
+            if !piece.leading_break && !pending_space_breaks && (inline_widths.unbroken || inline_widths.last_w > 0.0) {
                 inline_widths.last_w = inline_widths.last_w + pending_space_w
                 if inline_widths.unbroken {
                     inline_widths.first_w = inline_widths.first_w + pending_space_w
@@ -3388,6 +3440,7 @@ priv fn push_intrinsic_inline_piece(
         inline_widths.leading_space_w = piece.leading_space_w
     }
     pending_space_w = piece.trailing_space_w
+    pending_space_breaks = piece.trailing_break
     if !has_inline_content && !seen_break {
         if indent_w != 0.0 {
             let p = piece
@@ -3421,6 +3474,7 @@ priv fn push_intrinsic_inline_piece(
     }
     cur_inline_max = cur_inline_max + piece.max_w
     has_inline_content = true
+    has_text_content = true
 }
 
 priv fn measure_text_node_intrinsic(state: LayoutState, fonts: FontRegistry, node_id: u32) -> IntrinsicWidths {
@@ -3873,8 +3927,10 @@ priv fn measure_node_intrinsic_impl(
     let inline_widths = IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
     let cur_inline_max = 0.0
     let has_inline_content = false
+    let has_text_content = false
     let seen_break = false
     let pending_space_w: f64 = 0.0
+    let pending_space_breaks = false
     // text-indent widens (or narrows, when negative) the block's first line: Blink adds it to that
     // line's min-content and max-content (a percentage resolves against zero here). It is used up
     // by the first inline content, and a <br> or a block child ends the first line. With `hanging`,
@@ -3893,7 +3949,8 @@ priv fn measure_node_intrinsic_impl(
     let before_iw = measure_pseudo_intrinsic(state, fonts, node_id, true)
     push_intrinsic_inline_piece(
         is_inline_elem, seen_break, mut inline_widths, mut cur_inline_max,
-        mut has_inline_content, mut pending_space_w, mut indent_w, before_iw,
+        mut has_inline_content, mut has_text_content, mut pending_space_w,
+        mut pending_space_breaks, mut indent_w, before_iw,
     )
     let preserve_ws = s.white_space == WhiteSpace.Pre
         || s.white_space == WhiteSpace.PreWrap
@@ -3922,22 +3979,28 @@ priv fn measure_node_intrinsic_impl(
                     if is_inline_elem {
                         inline_widths.last_w = 0.0
                         inline_widths.unbroken = false
+                        inline_widths.trailing_break = false
                         seen_break = true
                     } else {
                         inline_widths = IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
                     }
                     cur_inline_max = 0.0
                     has_inline_content = false
+                    has_text_content = false
                     pending_space_w = 0.0
+                    pending_space_breaks = false
                     indent_w = after_br_indent_w
                 }
                 seg_idx += 1u64
                 if !preserve_ws && is_ascii_whitespace_only(seg) {
                     if !seg.is_empty() {
                         let sp_w = measure_space_w(fonts, s)
-                        if has_inline_content {
+                        if has_text_content {
                             if pending_space_w == 0.0 {
                                 pending_space_w = sp_w
+                            }
+                            if can_wrap {
+                                pending_space_breaks = true
                             }
                         } else if is_inline_elem && !seen_break && inline_widths.leading_space_w == 0.0 {
                             inline_widths.leading_space_w = sp_w
@@ -3945,6 +4008,9 @@ priv fn measure_node_intrinsic_impl(
                         if can_wrap {
                             if !has_inline_content && is_inline_elem {
                                 inline_widths.leading_break = true
+                            }
+                            if !has_text_content && is_inline_elem {
+                                inline_widths.trailing_break = true
                             }
                             inline_widths.last_w = 0.0
                             inline_widths.unbroken = false
@@ -3971,12 +4037,14 @@ priv fn measure_node_intrinsic_impl(
                         if can_wrap {
                             iw.last_w = 0.0
                             iw.unbroken = false
+                            iw.trailing_break = true
                         }
                     }
                 }
                 push_intrinsic_inline_piece(
                     is_inline_elem, seen_break, mut inline_widths, mut cur_inline_max,
-                    mut has_inline_content, mut pending_space_w, mut indent_w, iw,
+                    mut has_inline_content, mut has_text_content, mut pending_space_w,
+                    mut pending_space_breaks, mut indent_w, iw,
                 )
             }
         } else if cn.kind == NodeKind.Element {
@@ -3994,19 +4062,23 @@ priv fn measure_node_intrinsic_impl(
                 if is_inline_elem {
                     inline_widths.last_w = 0.0
                     inline_widths.unbroken = false
+                    inline_widths.trailing_break = false
                     seen_break = true
                 } else {
                     inline_widths = IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
                 }
                 cur_inline_max = 0.0
                 has_inline_content = false
+                has_text_content = false
                 pending_space_w = 0.0
+                pending_space_breaks = false
                 indent_w = after_br_indent_w
             } else if is_inline_level_display(cs_disp) || is_replaced_tag(ctag) {
                 let iw = measure_node_intrinsic(state, fonts, cid, depth + 1u32)
                 push_intrinsic_inline_piece(
                     is_inline_elem, seen_break, mut inline_widths, mut cur_inline_max,
-                    mut has_inline_content, mut pending_space_w, mut indent_w, iw,
+                    mut has_inline_content, mut has_text_content, mut pending_space_w,
+                    mut pending_space_breaks, mut indent_w, iw,
                 )
             } else {
                 best_min = f64_max(best_min, inline_widths.min_w)
@@ -4014,13 +4086,16 @@ priv fn measure_node_intrinsic_impl(
                 if is_inline_elem {
                     inline_widths.last_w = 0.0
                     inline_widths.unbroken = false
+                    inline_widths.trailing_break = false
                     seen_break = true
                 } else {
                     inline_widths = IntrinsicWidths { min_w: 0.0, max_w: 0.0, unbroken: true }
                 }
                 cur_inline_max = 0.0
                 has_inline_content = false
+                has_text_content = false
                 pending_space_w = 0.0
+                pending_space_breaks = false
                 indent_w = 0.0
                 let iw = measure_node_intrinsic(state, fonts, cid, depth + 1u32)
                 best_min = f64_max(best_min, iw.min_w)
@@ -4036,7 +4111,8 @@ priv fn measure_node_intrinsic_impl(
     let after_iw = measure_pseudo_intrinsic(state, fonts, node_id, false)
     push_intrinsic_inline_piece(
         is_inline_elem, seen_break, mut inline_widths, mut cur_inline_max,
-        mut has_inline_content, mut pending_space_w, mut indent_w, after_iw,
+        mut has_inline_content, mut has_text_content, mut pending_space_w,
+        mut pending_space_breaks, mut indent_w, after_iw,
     )
 
     best_min = f64_max(0.0, f64_max(best_min, inline_widths.min_w))
@@ -4066,12 +4142,18 @@ priv fn measure_node_intrinsic_impl(
         let right_extra = pad.right + border.right + f64_max(0.0, margin.right)
         inline_widths.min_w = best_min + h_chrome + h_margin
         inline_widths.max_w = best_max + h_chrome + h_margin
+        inline_widths.has_content = has_text_content
+        inline_widths.trailing_break = if has_text_content { pending_space_breaks } else { inline_widths.trailing_break }
         inline_widths.first_w = inline_widths.first_w + left_extra + (if inline_widths.unbroken { right_extra } else { 0.0 })
-        inline_widths.last_w = inline_widths.last_w + right_extra + (if inline_widths.unbroken { left_extra } else { 0.0 })
+        inline_widths.last_w = if inline_widths.trailing_break {
+            0.0
+        } else {
+            inline_widths.last_w + right_extra + (if inline_widths.unbroken { left_extra } else { 0.0 })
+        }
         if !inline_widths.unbroken {
             inline_widths.rest_min_w = f64_max(inline_widths.rest_min_w, inline_widths.last_w)
         }
-        inline_widths.trailing_space_w = if has_inline_content { pending_space_w } else { 0.0 }
+        inline_widths.trailing_space_w = if has_text_content { pending_space_w } else { 0.0 }
         return inline_widths
     }
     atomic_intrinsic(best_min + h_chrome + h_margin, best_max + h_chrome + h_margin)
@@ -24884,6 +24966,13 @@ priv fn layout_table_box_from_children(
         }
     } else {
         // TBL-13: Blink ComputeGridInlineMinMax for auto-width tables with % columns
+        let bound_cols = if s.width.kind == LengthKind.FitContentBound {
+            let bound_raw = s.width.value + (s.width.pct / 100.0) * avail_w
+            let bound_cw = to_content_w(s, bound_raw, eff_pad, tbl_eff_bdr_w)
+            f64_max(0.0, bound_cw - spacing_h * (eff_spacing_cols + 1u64).to_f64())
+        } else {
+            0.0
+        }
         let pct_base_w = avail_cols_w
         if !table_has_explicit_w {
             let sum_min = 0.0
@@ -24923,9 +25012,17 @@ priv fn layout_table_box_from_children(
                 }
                 grid_max = f64_max(grid_max, f64_max(from_non_pct, pct_max_est))
             }
+            let min_floor = f64_max(min_cols_from_cap, sum_min)
             pct_base_w = match s.width.kind {
-                LengthKind.MinContent => f64_max(min_cols_from_cap, sum_min)
-                LengthKind.MaxContent => f64_max(min_cols_from_cap, f64_max(sum_min, grid_max))
+                LengthKind.MinContent => min_floor
+                LengthKind.MaxContent => {
+                    let raw = if tbl_max_cols_opt is .Some(mxc) { f64_min(sum_max, mxc) } else { sum_max }
+                    f64_max(min_floor, raw)
+                }
+                LengthKind.FitContentBound => {
+                    let eff_bound = if tbl_max_cols_opt is .Some(mxc) { f64_min(bound_cols, mxc) } else { bound_cols }
+                    f64_clamp(eff_bound, min_floor, f64_max(min_floor, grid_max))
+                }
                 _ => f64_max(min_cols_from_cap, f64_clamp(avail_cols_w, sum_min, f64_max(sum_min, grid_max)))
             }
         }
@@ -24987,13 +25084,8 @@ priv fn layout_table_box_from_children(
         } else {
             let auto_t = match s.width.kind {
                 LengthKind.MinContent => guess_min
-                LengthKind.MaxContent => f64_max(guess_min, guess_max)
-                LengthKind.FitContentBound => {
-                    let bound_raw = s.width.value + (s.width.pct / 100.0) * avail_w
-                    let bound_cw = to_content_w(s, bound_raw, eff_pad, tbl_eff_bdr_w)
-                    let bound_cols = f64_max(0.0, bound_cw - spacing_h * (eff_spacing_cols + 1u64).to_f64())
-                    f64_clamp(bound_cols, guess_min, f64_max(guess_min, guess_max))
-                }
+                LengthKind.MaxContent => pct_base_w
+                LengthKind.FitContentBound => f64_clamp(bound_cols, guess_min, f64_max(guess_min, guess_max))
                 _ => f64_clamp(pct_base_w, guess_min, f64_max(guess_min, guess_max))
             }
             if tbl_max_cols_opt is .Some(mxc) {
@@ -26115,14 +26207,32 @@ priv fn measure_section_cols(
             if cell_css_max_opt is .Some(mxo) { clamped_sp_fw = f64_min(clamped_sp_fw, mxo) }
             if cell_css_min_opt is .Some(mno) { clamped_sp_fw = f64_max(clamped_sp_fw, mno) }
             let sp_fw = f64_max(0.0, clamped_sp_fw - inner_sp)
+            cur_eff = 0.0
+            auto_max_sum = 0.0
+            fixed_w_sum = 0.0
+            for c in c0..end_c {
+                if c < col_mergeable.len() && col_mergeable[c] { continue }
+                if col_pct[c] is .Some(p) {
+                    cur_eff = cur_eff + f64_max(col_min[c], (p / 100.0) * avail_cols_w)
+                } else if col_fixed[c] is .Some(fw) {
+                    let eff_fw = f64_max(col_min[c], fw)
+                    fixed_w_sum = fixed_w_sum + eff_fw
+                    cur_eff = cur_eff + eff_fw
+                } else {
+                    let eff_auto = f64_max(col_min[c], col_max[c])
+                    auto_max_sum = auto_max_sum + eff_auto
+                    cur_eff = cur_eff + eff_auto
+                }
+            }
             if sp_fw > cur_eff + 0.001 {
                 let ex = sp_fw - cur_eff
                 if auto_cnt > 0u64 {
                     for c in c0..end_c {
                         if c < col_mergeable.len() && col_mergeable[c] { continue }
                         if col_pct[c] is .None && col_fixed[c] is .None {
-                            let share = if auto_max_sum > 0.001 { ex * (col_max[c] / auto_max_sum) } else { ex / auto_cnt.to_f64() }
-                            col_max[c] = col_max[c] + share
+                            let eff_auto = f64_max(col_min[c], col_max[c])
+                            let share = if auto_max_sum > 0.001 { ex * (eff_auto / auto_max_sum) } else { ex / auto_cnt.to_f64() }
+                            col_max[c] = eff_auto + share
                         }
                     }
                 } else if fixed_only_cnt > 0u64 {
@@ -26132,7 +26242,7 @@ priv fn measure_section_cols(
                             if col_fixed[c] is .Some(fw) {
                                 let eff_fw = f64_max(col_min[c], fw)
                                 let share = if fixed_w_sum > 0.001 { ex * (eff_fw / fixed_w_sum) } else { ex / fixed_only_cnt.to_f64() }
-                                col_fixed[c] = .Some(fw + share)
+                                col_fixed[c] = .Some(eff_fw + share)
                             }
                         }
                     }
@@ -27146,6 +27256,7 @@ priv fn place_aligned_table_cell(
     cell: TableCellInfo,
     num_cols: u64,
     col_x: [f64],
+    col_collapsed: [bool],
     is_rtl: bool,
     target_h: f64,
     row_y: f64,
@@ -27157,7 +27268,20 @@ priv fn place_aligned_table_cell(
         stretch_table_cell_pct_children(mut state, mut fonts, mut cbox, target_h)
     }
     expand_cell_box_height(mut state, mut fonts, mut cbox, cell.vertical_align, f64_max(0.0, target_h - cbox.rect.h))
-    let x_idx = if is_rtl { (if end_c > 0u64 { end_c - 1u64 } else { 0u64 }) } else { c0 }
+    let x_idx = if is_rtl {
+        let last_vis = if end_c > 0u64 { end_c - 1u64 } else { 0u64 }
+        let ci_r = end_c
+        while ci_r > c0 {
+            ci_r -= 1u64
+            if !(ci_r < col_collapsed.len() && col_collapsed[ci_r]) {
+                last_vis = ci_r
+                break
+            }
+        }
+        last_vis
+    } else {
+        c0
+    }
     let cell_x = if x_idx < col_x.len() { col_x[x_idx] } else { 0.0 }
     let dx_c = cell_x - cbox.rect.x
     let dy_c = row_y - cbox.rect.y
@@ -27233,7 +27357,7 @@ priv fn layout_table_single_row_placed(
     )
     for ci in 0..cells_out.len() {
         if (cells_out[ci].flags & BOX_FLAG_EMPTY_CELL_HIDDEN) != 0u8 { continue }
-        place_aligned_table_cell(mut state, mut fonts, mut cells_out[ci], tr.cells[ci], num_cols, col_x, is_rtl, cur_rh, row_y)
+        place_aligned_table_cell(mut state, mut fonts, mut cells_out[ci], tr.cells[ci], num_cols, col_x, col_collapsed, is_rtl, cur_rh, row_y)
     }
     let row_box = make_layout_box(
         BoxKind.TableRow,
@@ -27910,7 +28034,7 @@ priv fn layout_lazy_rowspan_group_in_state(
                 }
             }
             if vis_c > 1u64 { target_h = target_h + spacing_v * (vis_c - 1u64).to_f64() }
-            place_aligned_table_cell(mut state, mut fonts, mut cells_in[ci], cell, num_cols, col_x, is_rtl, target_h, 0.0)
+            place_aligned_table_cell(mut state, mut fonts, mut cells_in[ci], cell, num_cols, col_x, col_collapsed, is_rtl, target_h, 0.0)
         }
         let row_box = make_layout_box(BoxKind.TableRow, Rect { x: row_x, y: 0.0, w: table_w, h: rh }, row_sid, 0u32, 0u32, 0u16, move cells_in)
         // Ensure rowspan group rows bypass plain-row background batching so spanning cell bgs paint in CSS order.
@@ -28836,19 +28960,18 @@ pub fn lazy_table_layout_groups(
             kind: if g.is_footer { BoxKind.TableFooterGroup } else { BoxKind.TableBodyGroup }, node_id: .Some(g.node_id), style_id: g.style_id, rows: move rows
         }
         let empty_b: Vec<BorderSide> = []
-        let empty_cc_f: Vec<bool> = []
         let empty_ap_f: Vec<u32> = []
         let row_metas = extract_section_row_height_metas(state, sec)
         let b = layout_table_section(
             mut state, mut fonts, move sec,
             lazy.sections[sec_idx].col_x.view_of(),
             lazy.sections[sec_idx].col_w.view_of(),
-            lazy.sections[sec_idx].col_w.view_of(),
-            empty_cc_f.view_of(),
+            lazy.sections[sec_idx].pre_collapse_col_w.view_of(),
+            lazy.sections[sec_idx].col_collapsed.view_of(),
             lazy.sections[sec_idx].col_bgs.view_of(),
             empty_ap_f.view_of(),
             row_metas.view_of(),
-            0u32,
+            lazy.sections[sec_idx].table_sid,
             lazy.sections[sec_idx].spacing_h,
             lazy.sections[sec_idx].spacing_v,
             lazy.sections[sec_idx].is_collapse,
@@ -29369,7 +29492,7 @@ priv fn layout_table_section(
                         }
                         if vis_c > 0u64 {
                             if vis_c > 1u64 { target_h = target_h + spacing_v * (vis_c - 1u64).to_f64() }
-                            place_aligned_table_cell(mut state, mut fonts, mut cb, cell, num_cols, col_x, is_rtl, target_h, cur_y)
+                            place_aligned_table_cell(mut state, mut fonts, mut cb, cell, num_cols, col_x, col_collapsed, is_rtl, target_h, cur_y)
                             push_box(mut kept_cells, move cb)
                         }
                     }
@@ -29396,7 +29519,7 @@ priv fn layout_table_section(
             if vis_c > 1u64 {
                 target_h = target_h + spacing_v * (vis_c - 1u64).to_f64()
             }
-            place_aligned_table_cell(mut state, mut fonts, mut cells_in[ci], cell, num_cols, col_x, is_rtl, target_h, cur_y)
+            place_aligned_table_cell(mut state, mut fonts, mut cells_in[ci], cell, num_cols, col_x, col_collapsed, is_rtl, target_h, cur_y)
         }
 
         let row_box = make_layout_box(

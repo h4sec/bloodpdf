@@ -9805,3 +9805,153 @@ test "gh319 table with margin auto and intrinsic width keywords centers like chr
     assert lt_approx(t_fix.rect.w, t_fit.rect.w, 0.5)
     assert lt_approx(t_fix.rect.x, (400.0 - t_fix.rect.w) * 0.5, 0.5)
 }
+
+test "reg182 empty padded inline spans preserve shrink-to-fit whitespace collapsing" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 12pt Helvetica; }
+      .ib { display: inline-block; }
+    </style></head><body>
+      <div id="a" class="ib"><b>A </b><span style="padding-left:10pt"></span></div>
+      <div id="a_ref" class="ib"><b>A</b><span style="padding-left:10pt"></span></div>
+      <div id="b" class="ib"><b>A</b><span style="padding:0 10pt"> </span></div>
+      <div id="b_ref" class="ib"><b>A</b><span style="padding:0 10pt"></span></div>
+      <div id="c" class="ib"><span style="padding:0 10pt"></span><b> A</b></div>
+      <div id="c_ref" class="ib"><span style="padding:0 10pt"></span><b>A</b></div>
+      <div id="d" class="ib"><b>A </b><span style="padding:0 10pt"></span><b> B</b></div>
+      <div id="d_ref" class="ib"><b>A </b><span style="padding:0 10pt"></span><b>B</b></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    assert lt_approx(lt_must_id(lo, "a").rect.w, lt_must_id(lo, "a_ref").rect.w, 0.1)
+    assert lt_approx(lt_must_id(lo, "b").rect.w, lt_must_id(lo, "b_ref").rect.w, 0.1)
+    assert lt_approx(lt_must_id(lo, "c").rect.w, lt_must_id(lo, "c_ref").rect.w, 0.1)
+    assert lt_approx(lt_must_id(lo, "d").rect.w, lt_must_id(lo, "d_ref").rect.w, 0.1)
+}
+
+test "reg182 breakable trailing space in right-padded inline does not inflate min-content" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 12pt Helvetica; }
+      .min { width: min-content; }
+    </style></head><body>
+      <div id="p1" class="min"><span style="padding-right: 20pt">A </span><span>BBBBBBBB</span></div>
+      <div id="ref" class="min"><span>BBBBBBBB</span></div>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    assert lt_approx(lt_must_id(lo, "p1").rect.w, lt_must_id(lo, "ref").rect.w, 0.2)
+}
+
+test "reg182 colspan cell with width and min-width does not explode table width" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 12pt Helvetica; }
+      table { border-collapse: collapse; }
+      td { padding: 0; }
+    </style></head><body>
+      <table id="t1">
+        <tr><td colspan="2" style="width: 200px; min-width: 100px">Hi</td></tr>
+        <tr><td>A</td><td>B</td></tr>
+      </table>
+      <table id="t2">
+        <tr><td colspan="2" style="width: 200px; min-width: 150px">Hi</td></tr>
+        <tr><td style="width: 30px">A</td><td style="width: 30px">B</td></tr>
+      </table>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 600.0, 600.0)
+    // 200px = 150pt (Chrome & v1.8.2); HEAD exploded t1 to 600pt and t2 to 307.5pt!
+    assert lt_approx(lt_must_id(lo, "t1").rect.w, 150.0, 0.5)
+    assert lt_approx(lt_must_id(lo, "t2").rect.w, 150.0, 0.5)
+}
+
+test "reg182 rtl colspan over mergeable column keeps border-spacing gap" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 12pt Helvetica; }
+      table { border-collapse: separate; border-spacing: 20px; border: 2px solid black; }
+      td { padding: 0; }
+    </style></head><body>
+      <table dir="rtl">
+        <tr>
+          <td id="span" colspan="2">SPAN</td>
+          <td id="c">C</td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 400.0, 400.0)
+    let span = lt_must_id(lo, "span")
+    let c = lt_must_id(lo, "c")
+    // 20px = 15pt gap between right edge of C and left edge of SPAN
+    assert lt_approx(span.rect.x - (c.rect.x + c.rect.w), 15.0, 0.5)
+}
+
+test "reg182 long table tfoot colspan over mergeable column honors col_collapsed" {
+    let sb = std.bytes.Bytes.new()
+    sb.push_str("<html><head><style>@page { size: 400pt 600pt; margin: 10pt; } body { margin: 0; font: 10pt Helvetica; } table { border-collapse: separate; border-spacing: 20px; border: 2px solid black; } td { padding: 0; }</style></head><body><table><tbody>")
+    for _ in 0..135u64 {
+        sb.push_str("<tr><td colspan=\"2\" style=\"background:#00ff00\">R0</td><td>X</td></tr>")
+    }
+    sb.push_str("</tbody><tfoot><tr><td id=\"tot\" colspan=\"2\" style=\"background:#ff0000\">TOT</td><td id=\"n99\">99</td></tr></tfoot></table></body></html>")
+    let html = sb.to_str()?
+    let opts = RenderOptions.default()
+    opts.compress = false
+    let res = render_html_to_pdf(html, opts)
+    // Compare rendered red rect width of TOT vs green rect width of R0 (must be identical, not +15pt wider!)
+    let pdf = res.pdf_bytes.view_of()
+    let s = std.text.from_utf8_lossy(pdf)
+    // Find green fill ("0 1 0 rg") and red fill ("1 0 0 rg") preceding `re` operators
+    let g_idx = std.text.find(s, "0 1 0 rg")?
+    let r_idx = std.text.find(s, "1 0 0 rg")?
+    let g_rest = s[g_idx..s.len()]
+    let r_rest = s[r_idx..s.len()]
+    let g_nl = std.text.find(g_rest, "\n")?
+    let r_nl = std.text.find(r_rest, "\n")?
+    let g_line_all = g_rest[g_nl + 1u64..g_rest.len()]
+    let r_line_all = r_rest[r_nl + 1u64..r_rest.len()]
+    let g_re = std.text.find(g_line_all, " re")?
+    let r_re = std.text.find(r_line_all, " re")?
+    let g_line = g_line_all[0..g_re].clone()
+    let r_line = r_line_all[0..r_re].clone()
+    let g_parts = g_line.split(" ")
+    let r_parts = r_line.split(" ")
+    assert g_parts.len() == 4u64 && r_parts.len() == 4u64
+    // Both TOT (red) and R0 (green) must have the exact same rect width!
+    assert g_parts[2] == r_parts[2]
+}
+
+test "reg182 max-content and fit-content-bound table with percent col matches chrome" {
+    let html = """
+    <html><head><style>
+      body { margin: 0; font: 16px Helvetica, sans-serif; }
+      table { border-spacing: 0; }
+      td { padding: 0; }
+    </style></head><body>
+      <table id="ta" style="width: max-content; max-width: 200px">
+        <tr>
+          <td id="ta1" style="width: 50%">Short</td>
+          <td id="ta2">Word1 Word2 Word3 Word4 Word5 Word6 Word7 Word8</td>
+        </tr>
+      </table>
+      <table id="tb" style="width: max-content">
+        <tr>
+          <td id="tb1" style="width: 50%">Short</td>
+          <td id="tb2">Word1 Word2 Word3 Word4 Word5 Word6 Word7 Word8 Word9 Word10 Word11 Word12</td>
+        </tr>
+      </table>
+    </body></html>
+    """
+    let lo = lt_run_layout(html, 600.0, 600.0)
+    // Case A: max-width: 200px (150pt) -> 50% col gets 75pt (not 76.5%!)
+    let ta = lt_must_id(lo, "ta")
+    let ta1 = lt_must_id(lo, "ta1")
+    let ta2 = lt_must_id(lo, "ta2")
+    assert lt_approx(ta.rect.w, 150.0, 0.5)
+    assert lt_approx(ta1.rect.w, 75.0, 1.0)
+    assert lt_approx(ta2.rect.w, 75.0, 1.0)
+    // Case B: width: max-content without max-width -> Chrome sizes to sum_max (~506pt), NOT 2x grid_max (~966pt)!
+    let tb = lt_must_id(lo, "tb")
+    assert tb.rect.w < 600.0 && tb.rect.w > 450.0
+}

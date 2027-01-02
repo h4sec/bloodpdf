@@ -4738,7 +4738,7 @@ priv fn ot_gsub_apply_nested(
     mut items: Vec<ShapedGlyphItem>,
 ) -> u64 {
     let orig_first = in_buf[0]
-    let orig_len = items.len()
+    let end_pos = if in_len > 0u64 { in_buf[in_len - 1u64] + 1u64 } else { orig_first + 1u64 }
     let lim_rc = if rec_cnt > OT_GSUB_MAX_NESTED_RECS { OT_GSUB_MAX_NESTED_RECS } else { rec_cnt }
     for ri in 0..lim_rc {
         if ops_budget == 0u32 { break }
@@ -4761,11 +4761,16 @@ priv fn ot_gsub_apply_nested(
                         in_buf[m] = in_buf[m] - (before_n - after_n)
                     }
                 }
+                if after_n > before_n {
+                    end_pos += after_n - before_n
+                } else {
+                    let d = before_n - after_n
+                    end_pos = if end_pos > d { end_pos - d } else { orig_first + 1u64 }
+                }
             }
         }
     }
-    let end_n = items.len()
-    if end_n > orig_len { orig_first + 1 + (end_n - orig_len) } else { orig_first + 1 }
+    if end_pos > orig_first { end_pos } else { orig_first + 1u64 }
 }
 
 priv fn ot_match_ctx_seq(
@@ -5980,7 +5985,7 @@ priv fn ttf_glyph_bbox_x_center_1000(ttf: ParsedTrueType, orig_gid: u16) -> Opti
 
 // Shape complex text (Arabic/Persian/Hebrew RTL + Devanagari dev2 + Thai + GPOS marks/abvm/blwm)
 // into visual-order ShapedGlyphItems while preserving logical UTF-8 text outside.
-priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, tabular: bool = false, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
+priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
     let tlen = text.len()
     let cps: Vec<u32> = Vec.with_capacity<u32>(tlen)
     let has_rtl = false
@@ -6398,11 +6403,11 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
             for m in 0..items.len() { out.push(items[m]) }
         }
     }
-    if tabular {
+    if ttf_numeric_active(ttf, numeric) {
         for i in 0..out.len() {
             let cp = out[i].to_uni_cp
             if cp < 128u32 && out[i].orig_gid == ttf.ascii_gid[cp.to_u64()] {
-                out[i].orig_gid = ttf_numeric_gid(ttf, cp, out[i].orig_gid, FontNumeric.Tabular)
+                out[i].orig_gid = ttf_numeric_gid(ttf, cp, out[i].orig_gid, numeric)
             }
         }
     }
@@ -6586,10 +6591,10 @@ priv fn font_push_cached_word(mut entry: RegisteredTtf, text: str, ws: u64, we: 
     }
 }
 
-priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, tabular: bool, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
+priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, numeric: FontNumeric = FontNumeric.Normal, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
     let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
-    if !allow_liga || !allow_calt || tabular || entry.ttf.has_space_in_gsub || text.is_empty() || !ok_rtl {
-        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, tabular, allow_calt)
+    if !allow_liga || !allow_calt || ttf_numeric_active(entry.ttf, numeric) || entry.ttf.has_space_in_gsub || text.is_empty() || !ok_rtl {
+        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, numeric, allow_calt)
         font_resolve_multi_cps(mut entry, text, mut items)
         return items
     }
@@ -6649,7 +6654,7 @@ pub fn FontRegistry.measure_text_mut(
                     }
                 }
             }
-            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, allow_liga, tabular, allow_calt)
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, allow_liga, numeric, allow_calt)
             let (w_adv, w_k1000, bcnt) = font_measure_items(reg.ttfs[idx].ttf, items.view_of())
             return font_items_width_pt(w_adv, w_k1000, font_size, reg.ttfs[idx].ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
@@ -6733,7 +6738,7 @@ pub fn FontRegistry.measure_text(
                     return font_items_width_pt(entry.word_cache_adv[si].to_f64(), entry.word_cache_k1000[si].to_f64(), font_size, entry.ttf.units_per_em)
                 }
             }
-            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, tabular, allow_calt)
+            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, numeric, allow_calt)
             let (w_adv, w_k1000, bcnt) = font_measure_items(entry.ttf, items.view_of())
             return font_items_width_pt(w_adv, w_k1000, font_size, entry.ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
@@ -7206,7 +7211,7 @@ pub fn FontRegistry.shape_run_into(
             //   are absorbed into width-adjusted alias GIDs (/W + hmtx) -> ZERO phantom intra-word spaces!
             // - Pass 2 (mark_y_tmp triples [dx_pt, dy_pt, silent_gid_f32]): sparse positioned visible marks
             //   & silent connectors using silent alias GIDs (cp == 0, omitted from /ToUnicode). 0.0000 MAE!
-            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), tabular, allow_calt)
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), numeric, allow_calt)
             let ni = items.len()
             let ls_1000 = if eff_font_size > 0.0 { letter_spacing * 1000.0 / eff_font_size } else { 0.0 }
             let ws_1000 = if eff_font_size > 0.0 { word_spacing * 1000.0 / eff_font_size } else { 0.0 }

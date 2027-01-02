@@ -4023,3 +4023,217 @@ test "gh316 latin calt feature applies by default with ToUnicode and respects no
     assert lt_approx(lt_must_id(lo, "xy_noliga").rect.w, 30.0, 0.2)
     assert lt_approx(lt_must_id(lo, "xy_ffs0").rect.w, 30.0, 0.2)
 }
+
+// Synthetic TTF with BOTH `latn` `calt` (Type 6: `a` before `b` -> `a_alt`) AND `frac` (Type 1: `'1'` -> `one_frac`).
+// Glyphs: 0=.notdef(500), 1='a'(500), 2='b'(500), 3='1'(500), 4='a_alt'(800), 5='one_frac'(300).
+priv fn font_test_build_calt_and_frac_ttf() -> Vec<u8> {
+    let sg = font_test_simple_glyph()
+    let widths: [u16; 6] = [500u16, 500u16, 500u16, 500u16, 800u16, 300u16]
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..6u64 {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(widths[i]); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(800u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(800u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(6u16)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(6u16)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+
+    // cmap Format 12: '1'(49)->3, 'a'(97)->1, 'b'(98)->2
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16); cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16); cmap.push_u16_be(10u16); cmap.push_u32_be(12u32)
+    cmap.push_u16_be(12u16); cmap.push_u16_be(0u16); cmap.push_u32_be(40u32); cmap.push_u32_be(0u32); cmap.push_u32_be(2u32)
+    cmap.push_u32_be(49u32); cmap.push_u32_be(49u32); cmap.push_u32_be(3u32)
+    cmap.push_u32_be(97u32); cmap.push_u32_be(98u32); cmap.push_u32_be(1u32)
+
+    // GSUB v1.0:
+    // Header (10B): scriptList=10, featureList=32, lookupList=58
+    let gsub = std.bytes.Bytes.new()
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(10u16); gsub.push_u16_be(32u16); gsub.push_u16_be(58u16)
+    // ScriptList @10 (22B): 'latn' -> off 8 (@18): defaultLangSys=4 (@22): featCount=2, featIdx=[0, 1]
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(108, 97, 116, 110)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(4u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(0xFFFFu16); gsub.push_u16_be(2u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16)
+    // FeatureList @32 (26B): count=2; 'calt'->off 14 (@46: lookup 1), 'frac'->off 20 (@52: lookup 2)
+    gsub.push_u16_be(2u16)
+    gsub.push_u32_be(font_tag(99, 97, 108, 116)); gsub.push_u16_be(14u16)
+    gsub.push_u32_be(font_tag(102, 114, 97, 99)); gsub.push_u16_be(20u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+    // LookupList @58: count=3, off[0]=8 (@66), off[1]=30 (@88), off[2]=68 (@126)
+    gsub.push_u16_be(3u16); gsub.push_u16_be(8u16); gsub.push_u16_be(30u16); gsub.push_u16_be(68u16)
+    // Lookup 0 @66 (22B): Type 1 Format 2: GID 1 -> GID 4
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(4u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // Lookup 1 @88 (38B): Type 6 Format 3: in=[1], look=[2] -> lookup 0 at seqIdx 0
+    gsub.push_u16_be(6u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(3u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(18u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(24u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+    // Lookup 2 @126 (22B): Type 1 Format 2: GID 3 ('1') -> GID 5 ('one_frac')
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(5u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(3u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 83, 85, 66), data: gsub.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap.into_vec() },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+// Synthetic TTF with `calt` Type 6 Format 3 having 2 input glyphs:
+// `sub '-' ' '-' ' by dash` (in=[1, 1], subst seqIdx 0 -> lookup 0: GID 1 -> GID 2).
+// Glyphs: 0=.notdef(500), 1='-'(500), 2='dash'(800).
+// On "---", OpenType/HarfBuzz matches [0,1] -> [dash, '-', '-'] (width 1800) and advances past pos 1 to pos 2.
+priv fn font_test_build_calt_multi_input_ttf() -> Vec<u8> {
+    let sg = font_test_simple_glyph()
+    let widths: [u16; 3] = [500u16, 500u16, 800u16]
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..3u64 {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(widths[i]); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(800u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(800u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(3u16)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(3u16)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+
+    // cmap Format 12: '-'(45) -> 1
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16); cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16); cmap.push_u16_be(10u16); cmap.push_u32_be(12u32)
+    cmap.push_u16_be(12u16); cmap.push_u16_be(0u16); cmap.push_u32_be(28u32); cmap.push_u32_be(0u32); cmap.push_u32_be(1u32)
+    cmap.push_u32_be(45u32); cmap.push_u32_be(45u32); cmap.push_u32_be(1u32)
+
+    let gsub = std.bytes.Bytes.new()
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(10u16); gsub.push_u16_be(30u16); gsub.push_u16_be(44u16)
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(108, 97, 116, 110)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(4u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(0xFFFFu16); gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(99, 97, 108, 116)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(6u16); gsub.push_u16_be(28u16)
+    // Lookup 0 @50 (22B): Type 1 Format 2: GID 1 -> GID 2
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // Lookup 1 @72: Type 6 Format 3: back=0, in=2 ([cov0, cov1]), look=0, subst=1 (seqIdx 0 -> lookup 0)
+    // Subtable header size = 2+2+2+4+2+2+4 = 18B; cov @+18 (6B: fmt=1, cnt=1, gid=1)
+    gsub.push_u16_be(6u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(3u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(18u16); gsub.push_u16_be(18u16)
+    gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 83, 85, 66), data: gsub.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap.into_vec() },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "reg182 calt font preserves FontNumeric Frac" {
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "CaltFrac", weight: 400, style: FontStyle.Normal, data: font_test_build_calt_and_frac_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let k = font_adv_pt_per_unit(12.0, 1000u16)
+    // "a1" contains 'a' (covered by calt) + '1' (mapped by frac 500 -> 300).
+    let w_frac = reg.measure_text(fid, "a1", 12.0, 0.0, FontLigatures.Normal, FontNumeric.Frac)
+    assert std.f64.abs(w_frac - 800.0 * k) < 1.0e-6
+    let run_frac = reg.shape_run(fid, "a1", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0, FontLigatures.Normal, FontNumeric.Frac)
+    assert std.f64.abs(run_frac.width - 800.0 * k) < 1.0e-6
+}
+
+test "reg182 wrap_text and page margin boxes respect calt widths" {
+    let uri = font_test_calt_data_uri()
+    let reg = FontRegistry.new()
+    let warns = reg.register_font_faces([
+        FontFaceRule { family: "CaltTest", weight: 400, style: FontStyle.Normal, src_data_uri: uri.clone(), src_bytes: [] }
+    ])
+    assert warns.is_empty()
+    let fid = reg.resolve(["CaltTest"], 400, FontStyle.Normal)
+    let st = ComputedStyle.default()
+    let w_abc = reg.measure_text(fid, "abc", 30.0, 0.0)
+    let lines = wrap_text(reg, fid, "abc", 30.0, w_abc + 0.005, st)
+    assert lines.len() == 1u64 && lines[0].text == "abc"
+
+    // Widening calt (Type 6: "ab" = 1300 units = 39pt, "a" = 500 = 15pt, space ~ 15pt): must wrap when shaped width > avail!
+    let reg6 = FontRegistry.new()
+    let fid6 = try {
+        reg6.register_ttf_owned(FontInput { family: "CaltType6", weight: 400, style: FontStyle.Normal, data: font_test_build_calt_type6_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let w_pair = reg6.measure_text(fid6, "a ab", 30.0, 0.0)
+    let w_lines = wrap_text(reg6, fid6, "a ab", 30.0, w_pair - 2.0, st)
+    assert w_lines.len() == 2u64
+}
+
+test "reg182 ot_gsub_apply_nested advances past full multi-input contextual match" {
+    let reg = FontRegistry.new()
+    let fid = try {
+        reg.register_ttf_owned(FontInput { family: "CaltMulti", weight: 400, style: FontStyle.Normal, data: font_test_build_calt_multi_input_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    let k = font_adv_pt_per_unit(12.0, 1000u16)
+    // "---" matches [0,1] -> [dash(800), '-'(500), '-'(500)] = 1800 units (NOT [dash, dash, '-'] = 2100)!
+    let w = reg.measure_text(fid, "---", 12.0, 0.0)
+    assert std.f64.abs(w - 1800.0 * k) < 1.0e-6
+    let run = reg.shape_run(fid, "---", 12.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run.gids.len() == 3u64
+    assert std.f64.abs(run.width - 1800.0 * k) < 1.0e-6
+}

@@ -314,7 +314,8 @@ priv struct ChildFlowMeta {
 
 priv fn collect_child_flow_meta(children: [LayoutBox], p: Paginator) -> ChildFlowMeta {
     let n = children.len()
-    let keep_cap = p.page_content_h() * 0.45
+    let page_h = p.page_content_h()
+    let keep_cap = page_h * 0.45
     let start_ys: Vec<f64> = Vec.with_capacity<f64>(n)
     let end_ys: Vec<f64> = Vec.with_capacity<f64>(n)
     let keep_hs: Vec<f64> = Vec.with_capacity<f64>(n)
@@ -326,7 +327,7 @@ priv fn collect_child_flow_meta(children: [LayoutBox], p: Paginator) -> ChildFlo
         let cst = p.style_pool.styles[ch.style_id.to_u64()]
         vpush_f64(mut start_ys, ch.rect.y)
         vpush_f64(mut end_ys, ch.rect.y + ch.rect.h)
-        vpush_f64(mut keep_hs, min_keep_height_for_next(ch, p.style_pool, p.edge_pool, keep_cap))
+        vpush_f64(mut keep_hs, min_keep_height_for_next(ch, p.style_pool, p.edge_pool, p.extras.view_of(), page_h, keep_cap))
         brk_before.push(effective_break_before(ch, p.style_pool, 0u32))
         brk_after.push(effective_break_after(ch, p.style_pool, 0u32))
         is_flow.push(cst.position != Position.Absolute && cst.position != Position.Fixed && cst.float == FloatKind.None)
@@ -343,12 +344,13 @@ priv fn collect_child_flow_meta(children: [LayoutBox], p: Paginator) -> ChildFlo
 
 priv fn collect_child_keep_ys(children: [LayoutBox], p: Paginator) -> (Vec<f64>, Vec<f64>) {
     let n = children.len()
-    let keep_cap = p.page_content_h() * 0.45
+    let page_h = p.page_content_h()
+    let keep_cap = page_h * 0.45
     let start_ys: Vec<f64> = Vec.with_capacity<f64>(n)
     let keep_hs: Vec<f64> = Vec.with_capacity<f64>(n)
     for ci in 0..n {
         vpush_f64(mut start_ys, children[ci].rect.y)
-        vpush_f64(mut keep_hs, min_keep_height_for_next(children[ci], p.style_pool, p.edge_pool, keep_cap))
+        vpush_f64(mut keep_hs, min_keep_height_for_next(children[ci], p.style_pool, p.edge_pool, p.extras.view_of(), page_h, keep_cap))
     }
     (move start_ys, move keep_hs)
 }
@@ -3142,7 +3144,11 @@ priv fn starts_too_late(b: LayoutBox, avail: f64, style_pool: StylePool, edge_po
         return false
     }
     let first: u64 = 0u64
-    while first < b.children.len() && is_out_of_flow(b.children[first], style_pool) { first += 1u64 }
+    while first < b.children.len()
+        && (is_out_of_flow(b.children[first], style_pool) || is_out_of_flow_anchor(b.children[first], style_pool))
+    {
+        first += 1u64
+    }
     if first == b.children.len() { return false }
     // The page can also break in the space above a flex item, or above content that a float has pushed down.
     // In a flex column, the start padding and border count as such space.
@@ -3176,7 +3182,9 @@ priv fn starts_too_late(b: LayoutBox, avail: f64, style_pool: StylePool, edge_po
 
 priv fn has_no_flow_child_after(b: LayoutBox, first: u64, style_pool: StylePool) -> bool {
     for i in (first + 1u64)..b.children.len() {
-        if !is_out_of_flow(b.children[i], style_pool) { return false }
+        if !is_out_of_flow(b.children[i], style_pool) && !is_out_of_flow_anchor(b.children[i], style_pool) {
+            return false
+        }
     }
     true
 }
@@ -3271,11 +3279,20 @@ priv fn single_line_height(st: ComputedStyle) -> f64 {
     if st.line_height_is_mult { st.font_size * st.line_height } else { st.line_height }
 }
 
+priv fn is_skippable_keep_child(ch: LayoutBox, style_pool: StylePool) -> bool {
+    is_out_of_flow(ch, style_pool)
+        || is_out_of_flow_anchor(ch, style_pool)
+        || (ch.rect.h <= 0.0 && ch.children.is_empty() && ch.run_len == 0u16)
+}
+
 priv fn next_inflow_nonfloat_idx(children: [LayoutBox], from: u64, style_pool: StylePool) -> u64 {
     let k = from
     while k < children.len() {
         let ch = children[k]
-        if !is_out_of_flow(ch, style_pool) && style_pool.styles[ch.style_id.to_u64()].float == FloatKind.None {
+        if !is_out_of_flow(ch, style_pool)
+            && !is_out_of_flow_anchor(ch, style_pool)
+            && style_pool.styles[ch.style_id.to_u64()].float == FloatKind.None
+        {
             break
         }
         k += 1u64
@@ -3283,20 +3300,35 @@ priv fn next_inflow_nonfloat_idx(children: [LayoutBox], from: u64, style_pool: S
     k
 }
 
-priv fn min_keep_height_for_next(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, max_cap: f64) -> f64 {
-    min_keep_height_for_next_depth(b, style_pool, edge_pool, max_cap, 0u32)
+priv fn min_keep_height_for_next(
+    b: LayoutBox,
+    style_pool: StylePool,
+    edge_pool: EdgePool,
+    extras: [LayoutExtra],
+    page_h: f64,
+    max_cap: f64,
+) -> f64 {
+    min_keep_height_for_next_depth(b, style_pool, edge_pool, extras, page_h, max_cap, 0u32)
 }
 
 priv fn min_keep_height_for_next_depth(
     b: LayoutBox,
     style_pool: StylePool,
     edge_pool: EdgePool,
+    extras: [LayoutExtra],
+    page_h: f64,
     max_cap: f64,
     depth: u32,
 ) -> f64 {
     let st = style_pool.styles[b.style_id.to_u64()]
     if depth >= MAX_PAGINATE_DEPTH || st.break_inside == BreakValue.Avoid || is_atomic_kind(b.kind) {
         return b.rect.h
+    }
+    if b.extra_id != BOX_EXTRA_NONE && b.extra_id.to_u64() < extras.len() {
+        let ex = extras[b.extra_id.to_u64()]
+        if (!ex.column_rule_xs.is_empty() || !ex.column_rule_spans.is_empty()) && b.rect.h <= page_h + FIT_SLACK {
+            return b.rect.h
+        }
     }
     let e = edge_pool.edges[b.edges_id.to_u64()]
     let top_inset = e.padding.top + e.border.top
@@ -3356,8 +3388,14 @@ priv fn min_keep_height_for_next_depth(
                 for ch in b.children {
                     if is_out_of_flow(ch, style_pool) { continue }
                     if !single_row_flex && ch.rect.y > min_y + 1.0 { continue }
-                    let ch_keep = min_keep_height_for_next_depth(ch, style_pool, edge_pool, max_cap, depth + 1u32)
-                    if ch_keep + 0.5 < ch.rect.h || can_break_inside(ch, style_pool, depth + 1u32) {
+                    let ch_unsplittable = ch.rect.y <= min_y + 1.0
+                        && !item_has_splittable_content(ch, style_pool, edge_pool, 0u32)
+                    let ch_keep = if ch_unsplittable {
+                        ch.rect.h
+                    } else {
+                        min_keep_height_for_next_depth(ch, style_pool, edge_pool, extras, page_h, max_cap, depth + 1u32)
+                    }
+                    if !ch_unsplittable && (ch_keep < ch.rect.h - 0.5 || can_break_inside(ch, style_pool, depth + 1u32)) {
                         all_unbreakable = false
                     }
                     let rel_y = f64_max(0.0, ch.rect.y - b.rect.y)
@@ -3378,7 +3416,7 @@ priv fn min_keep_height_for_next_depth(
             }
         } else {
             let first_idx: u64 = 0u64
-            while first_idx < b.children.len() && is_out_of_flow(b.children[first_idx], style_pool) {
+            while first_idx < b.children.len() && is_skippable_keep_child(b.children[first_idx], style_pool) {
                 first_idx += 1u64
             }
             if first_idx < b.children.len() {
@@ -3398,16 +3436,44 @@ priv fn min_keep_height_for_next_depth(
                     }
                     return f64_min(f64_max(0.0, h), b.rect.h)
                 }
-                let first_keep = min_keep_height_for_next_depth(first_ch, style_pool, edge_pool, max_cap, depth + 1u32)
+                let first_keep = min_keep_height_for_next_depth(first_ch, style_pool, edge_pool, extras, page_h, max_cap, depth + 1u32)
                 let need = f64_max(top_inset, f64_max(0.0, first_ch.rect.y - b.rect.y) + first_keep)
-                let end_idx = first_idx
-                if style_pool.styles[first_ch.style_id.to_u64()].float == FloatKind.None {
-                    let cur_ba = effective_break_after(first_ch, style_pool, 0u32)
-                    let nxt = next_inflow_nonfloat_idx(b.children.view_of(), first_idx + 1u64, style_pool)
+                let chain_start_idx = first_idx
+                let has_chain_start = true
+                if style_pool.styles[first_ch.style_id.to_u64()].float != FloatKind.None {
+                    let nf = next_inflow_nonfloat_idx(b.children.view_of(), first_idx + 1u64, style_pool)
+                    while nf < b.children.len() && is_skippable_keep_child(b.children[nf], style_pool) {
+                        nf = next_inflow_nonfloat_idx(b.children.view_of(), nf + 1u64, style_pool)
+                    }
+                    if nf < b.children.len() {
+                        let nf_ch = b.children[nf]
+                        let nf_keep = if nf_ch.kind == BoxKind.TextLine {
+                            let run_end = nf + 1u64
+                            while run_end < b.children.len() && b.children[run_end].kind == BoxKind.TextLine {
+                                run_end += 1u64
+                            }
+                            let run_len = run_end - nf
+                            let count = std.num.min(run_len, std.num.max(st.orphans.to_u64(), 1u64))
+                            let last_line = b.children[nf + count - 1u64]
+                            f64_max(0.0, last_line.rect.y + last_line.rect.h - nf_ch.rect.y)
+                        } else {
+                            min_keep_height_for_next_depth(nf_ch, style_pool, edge_pool, extras, page_h, max_cap, depth + 1u32)
+                        }
+                        need = f64_max(need, f64_max(0.0, nf_ch.rect.y - b.rect.y) + nf_keep)
+                        chain_start_idx = nf
+                    } else {
+                        has_chain_start = false
+                    }
+                }
+                let end_idx = chain_start_idx
+                if has_chain_start {
+                    let start_ch = b.children[chain_start_idx]
+                    let cur_ba = effective_break_after(start_ch, style_pool, 0u32)
+                    let nxt = next_inflow_nonfloat_idx(b.children.view_of(), chain_start_idx + 1u64, style_pool)
                     if nxt < b.children.len()
                         && pair_avoids_break(cur_ba, effective_break_before(b.children[nxt], style_pool, 0u32))
                     {
-                        need = f64_max(need, f64_max(0.0, first_ch.rect.y + first_ch.rect.h - b.rect.y))
+                        need = f64_max(need, f64_max(0.0, start_ch.rect.y + start_ch.rect.h - b.rect.y))
                         while true {
                             let nxt_ch = b.children[nxt]
                             end_idx = nxt
@@ -3419,7 +3485,7 @@ priv fn min_keep_height_for_next_depth(
                                 need = f64_max(need, f64_max(0.0, nxt_ch.rect.y + nxt_ch.rect.h - b.rect.y))
                                 nxt = after_nxt
                             } else {
-                                let nxt_keep = min_keep_height_for_next_depth(nxt_ch, style_pool, edge_pool, max_cap, depth + 1u32)
+                                let nxt_keep = min_keep_height_for_next_depth(nxt_ch, style_pool, edge_pool, extras, page_h, max_cap, depth + 1u32)
                                 need = f64_max(need, f64_max(0.0, nxt_ch.rect.y - b.rect.y) + nxt_keep)
                                 break
                             }
@@ -4633,7 +4699,7 @@ priv fn next_flow_child_idx(is_flow: [bool], from: u64, count: u64) -> u64 {
     k
 }
 
-priv fn compute_avoid_chain_height(
+priv fn compute_avoid_chain_info(
     start_i: u64,
     child_count: u64,
     child_start_ys: [f64],
@@ -4642,12 +4708,14 @@ priv fn compute_avoid_chain_height(
     child_brk_before: [BreakValue],
     child_brk_after: [BreakValue],
     child_is_flow: [bool],
-) -> f64 {
+) -> (f64, f64, u64) {
     let nxt0 = next_flow_child_idx(child_is_flow, start_i + 1u64, child_count)
     if nxt0 >= child_count || !pair_avoids_break(child_brk_after[start_i], child_brk_before[nxt0]) {
-        return 0.0
+        return (0.0, 0.0, start_i)
     }
     let keep_h = f64_max(0.0, child_end_ys[start_i] - child_start_ys[start_i])
+    let prefix_h = 0.0
+    let end_idx = start_i
     let cur = start_i
     while true {
         let nxt = next_flow_child_idx(child_is_flow, cur + 1u64, child_count)
@@ -4662,11 +4730,13 @@ priv fn compute_avoid_chain_height(
             keep_h = keep_h + ngap + f64_max(0.0, child_end_ys[nxt] - child_start_ys[nxt])
             cur = nxt
         } else {
+            prefix_h = f64_max(0.0, child_start_ys[nxt] - child_start_ys[start_i])
             keep_h = keep_h + ngap + child_keep_hs[nxt]
+            end_idx = nxt
             break
         }
     }
-    keep_h
+    (keep_h, prefix_h, end_idx)
 }
 
 // Explicit heap-stack iterative block pagination: O(1) Wasm call stack regardless of nesting depth!
@@ -4851,12 +4921,20 @@ priv fn step_place_frame(
 
         // PAG-04, PAG-05, PAG-06: Full forward lookahead over break-after/break-before: avoid chains.
         if !p.page_is_empty && frame.child_is_flow[i] && !is_forced_break(c_eff_bb) {
-            let keep_h = compute_avoid_chain_height(
+            let (keep_h, prefix_h, end_idx) = compute_avoid_chain_info(
                 i, frame.child_count,
                 frame.child_start_ys.view_of(), frame.child_end_ys.view_of(), frame.child_keep_hs.view_of(),
                 frame.child_brk_before.view_of(), frame.child_brk_after.view_of(), frame.child_is_flow.view_of(),
             )
-            if keep_h > 0.0 && keep_h > p.remaining_h() + FIT_SLACK && keep_h <= p.page_content_h() + FIT_SLACK {
+            let rem = p.remaining_h()
+            let page_h = p.page_content_h()
+            if keep_h > 0.0 && keep_h <= page_h + FIT_SLACK
+                && (keep_h > rem + FIT_SLACK
+                    || (end_idx > i && end_idx < frame.child_count && prefix_h < rem + FIT_SLACK
+                        && frame.child_slots[end_idx] is .Some(tb)
+                        && starts_too_late(tb, f64_max(0.0, rem - prefix_h), p.style_pool, p.edge_pool, 0u32)
+                        && !starts_too_late(tb, f64_max(0.0, page_h - prefix_h), p.style_pool, p.edge_pool, 0u32)))
+            {
                 p.advance_page()
             }
         }
@@ -5318,6 +5396,10 @@ priv fn Paginator.try_dispatch_or_push_frame(
             p.ensure_page_for_side(brk_after)
             return false
         }
+    }
+
+    if kind == BoxKind.Flex {
+        p.splits_few_lines = false
     }
 
     // PAG-03: Non-monolithic empty explicit-height blocks (or single-run explicit-height
@@ -6357,6 +6439,7 @@ priv fn mc_pag_avoid_keep_h(
     cur_mb: f64,
     style_pool: StylePool,
     edge_pool: EdgePool,
+    extras: [LayoutExtra],
     target_h: f64,
 ) -> f64 {
     if cur_i + 1u64 >= end_i {
@@ -6369,7 +6452,7 @@ priv fn mc_pag_avoid_keep_h(
     }
     let nm = box_margin(nxt, edge_pool)
     let ngap = mc_pag_collapse_margins(cur_mb, nm.top)
-    let nkeep = min_keep_height_for_next(nxt, style_pool, edge_pool, target_h * 0.5)
+    let nkeep = min_keep_height_for_next(nxt, style_pool, edge_pool, extras, target_h, target_h * 0.5)
     ngap + nkeep
 }
 
@@ -6380,6 +6463,7 @@ priv fn mc_pag_greedy_fill(
     end_i: u64,
     style_pool: StylePool,
     edges: EdgePool,
+    extras: [LayoutExtra],
     mc_cols: u64,
     target_h: f64,
 ) -> (u64, f64) {
@@ -6416,7 +6500,7 @@ priv fn mc_pag_greedy_fill(
             0.0
         }
         let avoid_extra = if !is_pend {
-            mc_pag_avoid_keep_h(items, arr_i, end_i, st.break_after, im.bottom, style_pool, edges, target_h)
+            mc_pag_avoid_keep_h(items, arr_i, end_i, st.break_after, im.bottom, style_pool, edges, extras, target_h)
         } else {
             0.0
         }
@@ -6617,7 +6701,7 @@ priv fn Paginator.place_multicol_container(
             let seg_bot_reserve = if run_end >= n && !clone_decoration { bot_inset } else { 0.0 }
             let fit_check_avail = f64_max(0.0, seg_avail - seg_bot_reserve)
             let (cols_at_avail, _) = mc_pag_greedy_fill(
-                pending_tail, item_slots.view_of(), idx, run_end, p.style_pool, p.edge_pool, mc_cols, fit_check_avail,
+                pending_tail, item_slots.view_of(), idx, run_end, p.style_pool, p.edge_pool, p.extras.view_of(), mc_cols, fit_check_avail,
             )
             let fits_all_here = cols_at_avail <= mc_cols
             let target_h = seg_avail
@@ -6651,7 +6735,7 @@ priv fn Paginator.place_multicol_container(
                 let h = f64_max(max_ih, total_h / mc_cols.to_f64() + 0.01)
                 for _it in 0..(run_end - idx + 3u64) {
                     let (c_used, min_ov) = mc_pag_greedy_fill(
-                        pending_tail, item_slots.view_of(), idx, run_end, p.style_pool, p.edge_pool, mc_cols, h,
+                        pending_tail, item_slots.view_of(), idx, run_end, p.style_pool, p.edge_pool, p.extras.view_of(), mc_cols, h,
                     )
                     if c_used <= mc_cols || min_ov <= 0.0 { break }
                     h = h + min_ov
@@ -6690,7 +6774,7 @@ priv fn Paginator.place_multicol_container(
                     item_ba = mc_break_after(cb, p.style_pool.styles.view_of(), 0u32)
                     item_splittable = mc_pag_can_split_box(cb, p.style_pool, p.edge_pool)
                     avoid_extra = mc_pag_avoid_keep_h(
-                        item_slots.view_of(), idx, run_end, item_ba, im.bottom, p.style_pool, p.edge_pool, target_h,
+                        item_slots.view_of(), idx, run_end, item_ba, im.bottom, p.style_pool, p.edge_pool, p.extras.view_of(), target_h,
                     )
                 } else {
                     idx += 1u64
@@ -7285,6 +7369,8 @@ priv fn band_can_fragment_in(
     avail_h: f64,
     style_pool: StylePool,
     edge_pool: EdgePool,
+    extras: [LayoutExtra],
+    page_h: f64,
 ) -> bool {
     if avail_h <= 1.0 { return false }
     let any_splittable_overflow = false
@@ -7305,7 +7391,7 @@ priv fn band_can_fragment_in(
         }
         let splittable = item_has_splittable_content(item, style_pool, edge_pool, 0u32)
         let min_h = if splittable {
-            min_keep_height_for_next(item, style_pool, edge_pool, item_avail)
+            min_keep_height_for_next(item, style_pool, edge_pool, extras, page_h, item_avail)
         } else {
             item.rect.h
         }
@@ -7551,7 +7637,7 @@ priv fn Paginator.place_banded_container(
             && band_can_fragment_in(
                 child_slots.view_of(), order[pos..end_pos], band_start_y,
                 p.remaining_h() - (if bands_on_page > 0u64 || is_first_slice { band_gap } else { 0.0 }),
-                p.style_pool, p.edge_pool,
+                p.style_pool, p.edge_pool, p.extras.view_of(), p.page_content_h(),
             )
         let too_high = parallel && band_h > p.page_content_h() + FIT_SLACK
         // Even a row that is higher than a page moves when the first content of an item doesn't fit.
@@ -15320,11 +15406,12 @@ priv fn paginate_into_builders_impl(
         let top_children = std.mem.take(mut root_box.children)
         let child_count = top_children.len()
         let cf = collect_child_flow_meta(top_children.view_of(), p)
+        let top_slots = wrap_box_slots(move top_children)
         let top_floats = FloatTrackState {}
-        let i: u64 = 0
         let applied_root_mt = false
-        for child in move top_children {
+        for i in 0..child_count {
             if p.page_limit_hit { break }
+            let .Some(child) = std.mem.take(mut top_slots[i]) else { continue }
             let csid = child.style_id.to_u64()
             let cst = p.style_pool.styles[csid]
             let c_pos = cst.position
@@ -15360,7 +15447,6 @@ priv fn paginate_into_builders_impl(
                         fixed_boxes, mut fonts, images,
                     )
                 }
-                i = i + 1u64
                 continue
             }
 
@@ -15393,18 +15479,25 @@ priv fn paginate_into_builders_impl(
                 prev_end_y = child.rect.y + child.rect.h
             }
             if !p.page_is_empty && cf.is_flow[i] && !is_forced_break(c_eff_bb) {
-                let keep_h = compute_avoid_chain_height(
+                let (keep_h, prefix_h, end_idx) = compute_avoid_chain_info(
                     i, child_count,
                     cf.start_ys.view_of(), cf.end_ys.view_of(), cf.keep_hs.view_of(),
                     cf.brk_before.view_of(), cf.brk_after.view_of(), cf.is_flow.view_of(),
                 )
-                if keep_h > 0.0 && keep_h > p.remaining_h() + FIT_SLACK && keep_h <= p.page_content_h() + FIT_SLACK {
+                let rem = p.remaining_h()
+                let page_h = p.page_content_h()
+                if keep_h > 0.0 && keep_h <= page_h + FIT_SLACK
+                    && (keep_h > rem + FIT_SLACK
+                        || (end_idx > i && end_idx < child_count && prefix_h < rem + FIT_SLACK
+                            && top_slots[end_idx] is .Some(tb)
+                            && starts_too_late(tb, f64_max(0.0, rem - prefix_h), p.style_pool, p.edge_pool, 0u32)
+                            && !starts_too_late(tb, f64_max(0.0, page_h - prefix_h), p.style_pool, p.edge_pool, 0u32)))
+                {
                     p.advance_page()
                 }
             }
             p.place_box(move child, if is_icb_abs { 0.0 } else { root_x }, fixed_boxes, mut fonts, images)
             flush_ready_pages(mut p, fixed_boxes, mut fonts, images, p.cur_page.to_u64())
-            i = i + 1u64
         }
     }
 

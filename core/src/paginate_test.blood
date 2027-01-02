@@ -6770,3 +6770,160 @@ test "gh313 break-after avoid heading keeps only first lines of following splitt
     assert pt_page_contains_text(out_pad.pages[1], "HEAD-PAD")
     assert pt_page_contains_text(out_pad.pages[1], "ONLY-ONE-LINE")
 }
+
+test "reg182 break-after avoid heading does not strand before flex starts_too_late" {
+    // Regression 1: single-row flex with padding-bottom where rem falls in [items_end, b.rect.h).
+    let row_html = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+      h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+    </style></head><body>
+      <div style="height: 120pt">Filler</div>
+      <h2>HEAD-FLEX-ROW</h2>
+      <div style="display: flex; padding-bottom: 30pt; background: #eee">
+        <div><p style="margin: 0; line-height: 15pt">L1<br>L2<br>L3</p></div>
+      </div>
+    </body></html>
+    """
+    let out_row = pt_run_paginate(row_html, RenderOptions.default())
+    assert out_row.pages.len() == 2u64
+    assert !pt_page_contains_text(out_row.pages[0], "HEAD-FLEX-ROW")
+    assert pt_page_contains_text(out_row.pages[1], "HEAD-FLEX-ROW")
+    assert pt_page_contains_text(out_row.pages[1], "L1")
+
+    // Regression 2: flex-direction: column with item margin-bottom (is_plain_column).
+    let col_html = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+      h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+    </style></head><body>
+      <div style="height: 120pt">Filler</div>
+      <h2>HEAD-FLEX-COL</h2>
+      <div style="display: flex; flex-direction: column; background: #eee">
+        <div style="height: 20pt">Row 1</div>
+        <div style="height: 20pt; margin-bottom: 30pt">Row 2</div>
+      </div>
+    </body></html>
+    """
+    let out_col = pt_run_paginate(col_html, RenderOptions.default())
+    assert out_col.pages.len() == 2u64
+    assert !pt_page_contains_text(out_col.pages[0], "HEAD-FLEX-COL")
+    assert pt_page_contains_text(out_col.pages[1], "HEAD-FLEX-COL")
+    assert pt_page_contains_text(out_col.pages[1], "Row 1")
+}
+
+test "reg182 break-after avoid heading does not strand before single-page multicol" {
+    let html = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+      h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+    </style></head><body>
+      <div style="height: 140pt">Filler</div>
+      <h2>HEAD-MC</h2>
+      <div style="column-count: 2; line-height: 15pt">
+        <p style="margin: 0">A1<br>A2<br>B1<br>B2<br>C1<br>C2</p>
+      </div>
+    </body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 2u64
+    assert !pt_page_contains_text(out.pages[0], "HEAD-MC")
+    assert pt_page_contains_text(out.pages[1], "HEAD-MC")
+    assert pt_page_contains_text(out.pages[1], "A1")
+}
+
+test "reg182 break-after avoid heading does not strand before atomic flex or grid band" {
+    // Case 4a: flex item with opacity (item_has_splittable_content == false)
+    let html_op = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+      h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+    </style></head><body>
+      <div style="height: 135pt">Filler</div>
+      <h2>HEAD-OP</h2>
+      <div style="display: flex">
+        <div style="opacity: 0.9"><p style="margin: 0; line-height: 15pt">L1<br>L2<br>L3<br>L4</p></div>
+        <div><p style="margin: 0; line-height: 15pt">R1<br>R2<br>R3<br>R4</p></div>
+      </div>
+    </body></html>
+    """
+    let out_op = pt_run_paginate(html_op, RenderOptions.default())
+    assert out_op.pages.len() == 2u64
+    assert !pt_page_contains_text(out_op.pages[0], "HEAD-OP")
+    assert pt_page_contains_text(out_op.pages[1], "HEAD-OP")
+    assert pt_page_contains_text(out_op.pages[1], "L1")
+
+    // Case 4b: grid item with explicit height and 1-line child
+    let html_gr = """
+    <html><head><style>
+      @page { size: 300pt 200pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+      h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+    </style></head><body>
+      <div style="height: 145pt">Filler</div>
+      <h2>HEAD-GR</h2>
+      <div style="display: grid; grid-template-columns: 1fr 1fr">
+        <div style="height: 50pt"><p style="margin: 0; line-height: 15pt">GL1</p></div>
+        <div style="height: 50pt"><p style="margin: 0; line-height: 15pt">GR1</p></div>
+      </div>
+    </body></html>
+    """
+    let out_gr = pt_run_paginate(html_gr, RenderOptions.default())
+    assert out_gr.pages.len() == 2u64
+    assert !pt_page_contains_text(out_gr.pages[0], "HEAD-GR")
+    assert pt_page_contains_text(out_gr.pages[1], "HEAD-GR")
+    assert pt_page_contains_text(out_gr.pages[1], "GL1")
+}
+
+test "reg182 break-after avoid heading skips running element empty anchor and leading float" {
+    let cases = [
+        "<div style='position: running(hdr)'>Header</div>",
+        "<div id='anchor'></div>",
+        "<div style='float: left; width: 40pt; height: 60pt'></div>",
+    ]
+    for lead in cases {
+        let html = """
+        <html><head><style>
+          @page { size: 300pt 200pt; margin: 0; }
+          body { margin: 0; font: 12pt Helvetica; }
+          h2 { margin: 0; font: 12pt/20pt Helvetica; break-after: avoid; }
+        </style></head><body>
+          <div style="height: 150pt">Filler</div>
+          <h2>HEAD-SKIP</h2>
+          <div>$lead<p style="margin: 0; line-height: 20pt">S1<br>S2<br>S3</p></div>
+        </body></html>
+        """
+        let out = pt_run_paginate(html, RenderOptions.default())
+        assert out.pages.len() == 2u64
+        assert !pt_page_contains_text(out.pages[0], "HEAD-SKIP")
+        assert pt_page_contains_text(out.pages[1], "HEAD-SKIP")
+        assert pt_page_contains_text(out.pages[1], "S1")
+    }
+}
+
+test "reg182 nested wrapper does not leak splits_few_lines into padded flex column" {
+    let html = """
+    <html><head><style>
+      @page { size: 300pt 100pt; margin: 0; }
+      body { margin: 0; font: 12pt Helvetica; }
+    </style></head><body>
+      <div style="height: 50pt">Filler</div>
+      <div style="padding-bottom: 30pt; background: #eee">
+        <div>
+          <div style="display: flex; flex-direction: column; padding-top: 10pt">
+            <p style="margin: 0; line-height: 15pt">Line 1<br>Line 2</p>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 2u64
+    assert !pt_page_contains_text(out.pages[0], "Line 1")
+    assert pt_page_contains_text(out.pages[1], "Line 1")
+    assert pt_page_contains_text(out.pages[1], "Line 2")
+}

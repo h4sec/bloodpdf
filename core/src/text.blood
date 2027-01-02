@@ -1914,6 +1914,9 @@ priv fn text_wrap_paragraph(
     let pos = start
     let first_line = is_first_line_global
     let allow_liga = style.ligatures.enabled(style.letter_spacing)
+    let use_calt = font_id >= 14
+        && style.ligatures.calt_enabled(style.letter_spacing)
+        && reg.text_needs_calt(font_id, text_encode_range(cps, start, end, false), true)
     let hyphen_w: f64 = -1.0
 
     while pos < end {
@@ -1930,6 +1933,7 @@ priv fn text_wrap_paragraph(
         let avail = if max_width > indent { max_width - indent } else { max_width }
         let line_start = pos
         let cur_w: f64 = 0.0
+        let space_count: u64 = 0
         let last_break_pos = line_start
         let last_break_is_shy = false
         let broke_at_shy = false
@@ -1942,10 +1946,19 @@ priv fn text_wrap_paragraph(
                 if !style.hyphens_none && prev_cp != 0u32 && prev_cp != 32u32 && prev_cp != 45u32
                     && i + 1 < end && cps[i + 1] != 32u32 && cps[i + 1] != 0x00ADu32 && cps[i + 1] != 0x2060u32
                 {
-                    if hyphen_w < 0.0 {
-                        hyphen_w = reg.measure_codepoint(font_id, 45u32, font_size, allow_liga, style.numeric) + style.letter_spacing
+                    let shy_w = if use_calt {
+                        reg.measure_text(
+                            font_id,
+                            text_encode_range(cps, line_start, i, true),
+                            font_size, style.letter_spacing, style.ligatures, style.numeric,
+                        ) + space_count.to_f64() * style.word_spacing
+                    } else {
+                        if hyphen_w < 0.0 {
+                            hyphen_w = reg.measure_codepoint(font_id, 45u32, font_size, allow_liga, style.numeric) + style.letter_spacing
+                        }
+                        cur_w + hyphen_w
                     }
-                    if text_line_fits(cur_w + hyphen_w, avail) || last_break_pos == line_start {
+                    if text_line_fits(shy_w, avail) || last_break_pos == line_start {
                         last_break_pos = i + 1
                         last_break_is_shy = true
                     }
@@ -1965,17 +1978,54 @@ priv fn text_wrap_paragraph(
                 i += 1
                 continue
             }
-            let step: f64 = reg.measure_codepoint(font_id, cp, font_size, allow_liga, style.numeric) + style.letter_spacing
-            if cp == 32u32 {
-                step += style.word_spacing
-            }
-            if prev_cp != 0u32 {
-                step += reg.measure_pair_adjust(font_id, prev_cp, cp, font_size, allow_liga, style.numeric)
+            let cand_w: f64 = if use_calt {
+                let next_spaces = if cp == 32u32 { space_count + 1 } else { space_count }
+                reg.measure_text(
+                    font_id,
+                    text_encode_range(cps, line_start, i + 1, false),
+                    font_size, style.letter_spacing, style.ligatures, style.numeric,
+                ) + next_spaces.to_f64() * style.word_spacing
+            } else {
+                let step: f64 = reg.measure_codepoint(font_id, cp, font_size, allow_liga, style.numeric) + style.letter_spacing
+                if cp == 32u32 {
+                    step += style.word_spacing
+                }
+                if prev_cp != 0u32 {
+                    step += reg.measure_pair_adjust(font_id, prev_cp, cp, font_size, allow_liga, style.numeric)
+                }
+                cur_w + step
             }
 
-            if !text_line_fits(cur_w + step, avail) && prev_cp != 0u32 {
+            if !text_line_fits(cand_w, avail) && prev_cp != 0u32 {
                 if cp == 32u32 && !preserve_ws {
                     break
+                }
+                if use_calt && !style.word_break_all {
+                    // Narrowing calt ligatures (e.g. "abc" or "(1)") can shrink when the word finishes;
+                    // check up to the end of the current word before breaking mid-ligature.
+                    let w_end = i + 1
+                    while w_end < end && cps[w_end] != 32u32 && cps[w_end] != 0x00ADu32 && cps[w_end] != 0x200Bu32
+                        && !text_is_break_after(cps[w_end - 1])
+                    {
+                        w_end += 1
+                    }
+                    if w_end > i + 1 {
+                        let full_w = reg.measure_text(
+                            font_id,
+                            text_encode_range(cps, line_start, w_end, false),
+                            font_size, style.letter_spacing, style.ligatures, style.numeric,
+                        ) + space_count.to_f64() * style.word_spacing
+                        if text_line_fits(full_w, avail) {
+                            cur_w = full_w
+                            prev_cp = cps[w_end - 1]
+                            i = w_end
+                            if i < end && cps[i] != 0x2060u32 && !text_is_combining_mark(cps[i]) && text_is_break_after(prev_cp) {
+                                last_break_pos = i
+                                last_break_is_shy = false
+                            }
+                            continue
+                        }
+                    }
                 }
                 if style.word_break_all {
                     break
@@ -1988,7 +2038,10 @@ priv fn text_wrap_paragraph(
                 break
             }
 
-            cur_w += step
+            cur_w = cand_w
+            if cp == 32u32 {
+                space_count += 1
+            }
             prev_cp = cp
             i += 1
 
