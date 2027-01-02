@@ -3918,7 +3918,8 @@ priv fn css_supports_decl(prop: str, raw_val: str) -> bool {
     if p.is_empty() || v.is_empty() { return false }
     if p.starts_with("--") { return true }
     if p == "font-variant-ligatures" {
-        return packed_str_has(";normal;none;common-ligatures;no-common-ligatures;inherit;initial;unset;", v)
+        return packed_str_has(";inherit;initial;unset;revert;revert-layer;", v)
+            || css_parse_font_variant_ligatures(v) != FontLigatures.Unsupported
     }
     if p == "font-variant-numeric" {
         return packed_str_has(";normal;tabular-nums;inherit;initial;unset;", v)
@@ -10598,6 +10599,46 @@ priv fn css_apply_border_image(mut style: ComputedStyle, val: str, v_lower: str,
     found_grad
 }
 
+priv fn css_parse_font_variant_ligatures(v_lower: str) -> FontLigatures {
+    if v_lower == "normal" { return FontLigatures.Normal }
+    if v_lower == "none" { return FontLigatures.None }
+    let toks = css_split_ws_tokens(v_lower)
+    if toks.is_empty() { return FontLigatures.Unsupported }
+    let liga_on = true
+    let calt_on = true
+    let seen_common = false
+    let seen_ctx = false
+    for tk in toks {
+        match tk {
+            "common-ligatures" => {
+                if seen_common { return FontLigatures.Unsupported }
+                seen_common = true
+                liga_on = true
+            }
+            "no-common-ligatures" => {
+                if seen_common { return FontLigatures.Unsupported }
+                seen_common = true
+                liga_on = false
+            }
+            "contextual" => {
+                if seen_ctx { return FontLigatures.Unsupported }
+                seen_ctx = true
+                calt_on = true
+            }
+            "no-contextual" => {
+                if seen_ctx { return FontLigatures.Unsupported }
+                seen_ctx = true
+                calt_on = false
+            }
+            _ => return FontLigatures.Unsupported
+        }
+    }
+    if !liga_on && !calt_on { FontLigatures.None }
+    else if !liga_on { FontLigatures.NoCommon }
+    else if !calt_on { FontLigatures.NoContextual }
+    else { FontLigatures.Normal }
+}
+
 priv fn css_apply_font_features(mut style: ComputedStyle, val: str, v_lower: str) -> bool {
     if v_lower == "normal" {
         style.font_features = []
@@ -10623,8 +10664,9 @@ priv fn css_apply_font_features(mut style: ComputedStyle, val: str, v_lower: str
     }
     for f in feats {
         if f.0 == "tnum" { style.numeric = if f.1 != 0 { FontNumeric.Tabular } else { FontNumeric.Normal } }
-        if f.0 == "frac" && f.1 != 0 { style.numeric = FontNumeric.Frac }
-        else if f.0 == "liga" { style.ligatures = if f.1 != 0 { FontLigatures.Normal } else { FontLigatures.None } }
+        else if f.0 == "frac" && f.1 != 0 { style.numeric = FontNumeric.Frac }
+        else if f.0 == "liga" { style.ligatures = style.ligatures.with_liga(f.1 != 0) }
+        else if f.0 == "calt" { style.ligatures = style.ligatures.with_calt(f.1 != 0) }
         else if f.0 == "smcp" { style.font_variant = if f.1 != 0 { FontVariant.SmallCaps } else { FontVariant.Normal } }
     }
     style.font_features = move feats
@@ -11506,10 +11548,9 @@ priv fn css_apply_decl_resolved(mut style: ComputedStyle, parent: ComputedStyle,
             }
             true
         }
-        153 => match v_lower {
-            "none" | "no-common-ligatures" => { style.ligatures = FontLigatures.None; true }
-            "normal" | "common-ligatures" => { style.ligatures = FontLigatures.Normal; true }
-            _ => { style.ligatures = FontLigatures.Unsupported; true }
+        153 => {
+            style.ligatures = css_parse_font_variant_ligatures(v_lower)
+            true
         }
         154 => css_apply_grid_template(mut style, val, ctx)
         155 => css_apply_grid_shorthand(mut style, val, ctx)

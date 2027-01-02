@@ -367,6 +367,11 @@ pub struct ParsedTrueType {
     pub has_kern: bool
     pub has_space_in_gsub: bool
     pub is_variable: bool = false
+    pub latn_calt_lookups: Vec<u16> = []
+    pub latn_liga_calt_lookups: Vec<u16> = []
+    pub ascii_calt_lo: u64 = 0u64
+    pub ascii_calt_hi: u64 = 0u64
+    pub has_non_ascii_calt: bool = false
 }
 
 priv fn font_tag(a: u8, b: u8, c: u8, d: u8) -> u32 {
@@ -1944,6 +1949,75 @@ priv fn parse_truetype_owned_bounded(move bytes: Vec<u8>, max_bytes: u64) -> Par
     ttf
 }
 
+priv fn ot_lookups_cover_gid(b: [u8], gsub_end: u64, subs: [u32], lspan: [u32], lookups: [u16], gid: u16) -> bool {
+    if gid == 0u16 { return false }
+    for ki in 0..lookups.len() {
+        let li = lookups[ki].to_u64()
+        if li >= lspan.len() { continue }
+        let sp = lspan[li]
+        let s0 = (sp >> 16).to_u64()
+        let s1 = (sp & 0xFFFFu32).to_u64()
+        for si in s0..s1 {
+            let sb = si * 5
+            let bnd = subs[sb + 1]
+            if gid < (bnd >> 16).to_u16() || gid > (bnd & 0xFFFFu32).to_u16() { continue }
+            if gpos_raw_coverage_index(b, subs[sb + 3].to_u64(), gsub_end, gid).is_some() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn ot_gid_in_ascii(ag: [u16], gid: u16) -> bool {
+    for cp in 0..ag.len() {
+        if ag[cp] == gid { return true }
+    }
+    false
+}
+
+priv fn ot_cov_has_non_ascii(b: [u8], cov_off: u64, end: u64, ag: [u16]) -> bool {
+    if cov_off + 4 > end || cov_off + 4 > b.len() { return true }
+    let fmt = font_u16_be(b, cov_off)
+    let cnt = font_u16_be(b, cov_off + 2).to_u64()
+    if fmt == 1 && cov_off + 4 + cnt * 2 <= end {
+        if cnt > 128 { return true }
+        for i in 0..cnt {
+            if !ot_gid_in_ascii(ag, font_u16_be(b, cov_off + 4 + i * 2)) { return true }
+        }
+        return false
+    } else if fmt == 2 && cov_off + 4 + cnt * 6 <= end {
+        let seen: u64 = 0
+        for i in 0..cnt {
+            let ro = cov_off + 4 + i * 6
+            let gs = font_u16_be(b, ro).to_u64()
+            let ge = font_u16_be(b, ro + 2).to_u64()
+            if ge < gs || seen + (ge - gs + 1) > 128 { return true }
+            let g = gs
+            while g <= ge {
+                if !ot_gid_in_ascii(ag, g.to_u16()) { return true }
+                g += 1
+            }
+            seen += ge - gs + 1
+        }
+        return false
+    }
+    true
+}
+
+priv fn ot_calt_mark_gid(ag: [u16], gid: u16, mut lo: u64, mut hi: u64, mut non_ascii: bool) {
+    if gid == 0u16 { return }
+    let found = false
+    for cp in 0..ag.len() {
+        if ag[cp] == gid {
+            if cp < 64u64 { lo = lo | (1u64 << cp) }
+            else { hi = hi | (1u64 << (cp - 64u64)) }
+            found = true
+        }
+    }
+    if !found { non_ascii = true }
+}
+
 priv fn font_init_ot_caches(mut ttf: ParsedTrueType) {
     let b = ttf.raw_bytes.view_of()
     let ng = ttf.num_glyphs.to_u64()
@@ -2120,6 +2194,91 @@ priv fn font_init_ot_caches(mut ttf: ParsedTrueType) {
         }
         ttf.gsub_gid_mask = move gmask
     }
+    // 4. Pre-collect Latin ('latn' / 'DFLT') 'calt' (+ 'liga') lookups and ASCII/non-ASCII trigger mask
+    let latn_tag = font_tag(108, 97, 116, 110) // 'latn'
+    let dflt_tag = font_tag(68, 70, 76, 84)    // 'DFLT'
+    let calt_tag = font_tag(99, 97, 108, 116)  // 'calt'
+    let liga_tag = font_tag(108, 105, 103, 97) // 'liga'
+    let latn_calt = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, latn_tag, [calt_tag])
+    let calt_script = latn_tag
+    if latn_calt.is_empty() {
+        latn_calt = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, dflt_tag, [calt_tag])
+        calt_script = dflt_tag
+    }
+    if !latn_calt.is_empty() {
+        let any_sub = false
+        let calt_lo: u64 = 0u64
+        let calt_hi: u64 = 0u64
+        let non_ascii = false
+        let ag = ttf.ascii_gid.view_of()
+        let subs_v = subs.view_of()
+        let lspan_v = lspan.view_of()
+        for ki in 0..latn_calt.len() {
+            let li = latn_calt[ki].to_u64()
+            if li >= lspan_v.len() { continue }
+            let sp = lspan_v[li]
+            let s0 = (sp >> 16).to_u64()
+            let s1 = (sp & 0xFFFFu32).to_u64()
+            if s0 < s1 { any_sub = true }
+            if !non_ascii {
+                for si in s0..s1 {
+                    if ot_cov_has_non_ascii(b, subs_v[si * 5 + 3].to_u64(), gsub_end, ag) {
+                        non_ascii = true
+                        break
+                    }
+                }
+            }
+        }
+        if any_sub {
+            for cp in 0..ag.len() {
+                let g = ag[cp]
+                if g != 0u16 && ot_lookups_cover_gid(b, gsub_end, subs_v, lspan_v, latn_calt.view_of(), g) {
+                    if cp < 64u64 { calt_lo = calt_lo | (1u64 << cp) }
+                    else { calt_hi = calt_hi | (1u64 << (cp - 64u64)) }
+                }
+            }
+            for li in 0..ttf.gsub_ligas.len() {
+                let ent = ttf.gsub_ligas[li]
+                if ot_lookups_cover_gid(b, gsub_end, subs_v, lspan_v, latn_calt.view_of(), ent.lig_gid) {
+                    ot_calt_mark_gid(ag, (ent.key >> 16).to_u16(), mut calt_lo, mut calt_hi, mut non_ascii)
+                }
+            }
+            for li in 0..ttf.gsub_ligas3.len() {
+                let ent3 = ttf.gsub_ligas3[li]
+                if ot_lookups_cover_gid(b, gsub_end, subs_v, lspan_v, latn_calt.view_of(), ent3.2) {
+                    ot_calt_mark_gid(ag, (ent3.0 >> 16).to_u16(), mut calt_lo, mut calt_hi, mut non_ascii)
+                }
+            }
+            if calt_lo == 0u64 && calt_hi == 0u64 && !non_ascii {
+                calt_lo = 0xFFFF_FFFF_FFFF_FFFFu64
+                calt_hi = 0xFFFF_FFFF_FFFF_FFFFu64
+                non_ascii = true
+            }
+            let latn_lc = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, calt_script, [liga_tag, calt_tag])
+            if calt_script != latn_tag {
+                let latn_l = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, latn_tag, [liga_tag])
+                if !latn_l.is_empty() {
+                    let packed: Vec<u64> = Vec.with_capacity<u64>(latn_lc.len() + latn_l.len())
+                    for i in 0..latn_lc.len() { packed.push(latn_lc[i].to_u64()) }
+                    for i in 0..latn_l.len() { packed.push(latn_l[i].to_u64()) }
+                    font_sort_u64(mut packed)
+                    latn_lc.truncate(0)
+                    for i in 0..packed.len() {
+                        let v = packed[i].to_u16()
+                        if latn_lc.is_empty() || latn_lc[latn_lc.len() - 1] != v {
+                            latn_lc.push(v)
+                        }
+                    }
+                }
+            }
+            ttf.latn_calt_lookups = move latn_calt
+            ttf.latn_liga_calt_lookups = move latn_lc
+            ttf.ascii_calt_lo = calt_lo
+            ttf.ascii_calt_hi = calt_hi
+            ttf.has_non_ascii_calt = non_ascii
+        }
+    }
+
     ttf.has_space_in_gsub = sp_in_gsub
     ttf.gsub_subs = move subs
     ttf.gsub_lspan = move lspan
@@ -2247,6 +2406,31 @@ priv fn ttf_ascii_has_liga(ttf: ParsedTrueType, b: u8) -> bool {
     } else {
         ((ttf.ascii_liga_hi >> (b - 64u8).to_u64()) & 1u64) != 0u64
     }
+}
+
+priv fn ttf_text_needs_calt(ttf: ParsedTrueType, text: str, allow_calt: bool) -> bool {
+    if !allow_calt || ttf.latn_calt_lookups.is_empty() { return false }
+    let lo = ttf.ascii_calt_lo
+    let hi = ttf.ascii_calt_hi
+    let non_ascii = ttf.has_non_ascii_calt
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        let ch = bytes[i]
+        if ch < 64u8 {
+            if ((lo >> ch.to_u64()) & 1u64) != 0u64 { return true }
+        } else if ch < 128u8 {
+            if ((hi >> (ch - 64u8).to_u64()) & 1u64) != 0u64 { return true }
+        } else if non_ascii {
+            return true
+        }
+    }
+    false
+}
+
+pub fn FontRegistry.text_needs_calt(reg: FontRegistry, font_id: u32, text: str, allow_calt: bool) -> bool {
+    if !allow_calt || font_id < 14 { return false }
+    let idx = (font_id - 14).to_u64()
+    idx < reg.ttfs.len() && ttf_text_needs_calt(reg.ttfs[idx].ttf, text, true)
 }
 
 priv fn ttf_kerning_raw(ttf: ParsedTrueType, left_gid: u16, right_gid: u16) -> i32 {
@@ -4776,8 +4960,26 @@ priv fn ot_gsub_apply_lookup_at(
                 if ok {
                     items[pos].orig_gid = lig_gid
                     // The ligature stands for all its components' letters (cluster text, HarfBuzz-style)
+                    let base0 = items[pos].src_base
                     for mc in 0..match_idxs.len() {
-                        items[pos].src_mask = items[pos].src_mask | items[match_idxs[mc]].src_mask
+                        let mi = match_idxs[mc]
+                        let mb = items[mi].src_base
+                        let mm = items[mi].src_mask
+                        if mm != 0u32 {
+                            if mb >= base0 {
+                                let sh = mb - base0
+                                if sh < 32u32 {
+                                    items[pos].src_mask = items[pos].src_mask | (mm << sh)
+                                }
+                            } else {
+                                let sh = base0 - mb
+                                if sh < 32u32 {
+                                    items[pos].src_mask = (items[pos].src_mask << sh) | mm
+                                    items[pos].src_base = mb
+                                    base0 = mb
+                                }
+                            }
+                        }
                     }
                     if gdef_off != 0 {
                         items[pos].is_mark = ot_ttf_gdef_class(ttf, b, gdef_off, gdef_end, lig_gid) == 3u16
@@ -4990,19 +5192,17 @@ priv fn ot_run_arab_stage(
     }
 }
 
-priv fn ot_run_feats(
+priv fn ot_run_lookups(
     ttf: ParsedTrueType,
     b: [u8],
     gsub_off: u64,
     gsub_end: u64,
     gdef_off: u64,
     gdef_end: u64,
-    script_tag: u32,
-    feat_tags: [u32],
+    lookups: [u16],
     req_mask: u8,
     mut items: Vec<ShapedGlyphItem>,
 ) -> bool {
-    let lookups = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, script_tag, feat_tags)
     if lookups.is_empty() { return false }
     let max_items = ot_gsub_max_items(items.len())
     let ops_budget: u32 = ot_gsub_initial_budget(items.len(), lookups.len())
@@ -5023,6 +5223,22 @@ priv fn ot_run_feats(
         }
     }
     true
+}
+
+priv fn ot_run_feats(
+    ttf: ParsedTrueType,
+    b: [u8],
+    gsub_off: u64,
+    gsub_end: u64,
+    gdef_off: u64,
+    gdef_end: u64,
+    script_tag: u32,
+    feat_tags: [u32],
+    req_mask: u8,
+    mut items: Vec<ShapedGlyphItem>,
+) -> bool {
+    let lookups = ot_collect_script_feat_lookups(b, gsub_off, gsub_end, script_tag, feat_tags)
+    ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, lookups.view_of(), req_mask, mut items)
 }
 
 priv fn ot_sync_marks(ttf: ParsedTrueType, b: [u8], gdef_off: u64, gdef_end: u64, mut items: Vec<ShapedGlyphItem>) {
@@ -5764,7 +5980,7 @@ priv fn ttf_glyph_bbox_x_center_1000(ttf: ParsedTrueType, orig_gid: u16) -> Opti
 
 // Shape complex text (Arabic/Persian/Hebrew RTL + Devanagari dev2 + Thai + GPOS marks/abvm/blwm)
 // into visual-order ShapedGlyphItems while preserving logical UTF-8 text outside.
-priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, tabular: bool = false) -> Vec<ShapedGlyphItem> {
+priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bool, need_mark_pos: bool, tabular: bool = false, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
     let tlen = text.len()
     let cps: Vec<u32> = Vec.with_capacity<u32>(tlen)
     let has_rtl = false
@@ -6050,6 +6266,37 @@ priv fn font_shape_complex_ttf_ex(ttf: ParsedTrueType, text: str, allow_liga: bo
                         k += 1
                     } else {
                         k += 1
+                    }
+                }
+            } else if !has_thai && allow_calt && gsub_off != 0 && !ttf.latn_calt_lookups.is_empty() {
+                for k in 0..slen {
+                    let cp = cps[span.start + k]
+                    if is_format_ignorable_cp(cp) { continue }
+                    items.push(ShapedGlyphItem {
+                        orig_gid: ttf_cmap_lookup(ttf, cp)
+                        to_uni_cp: cp
+                        is_mark: text_is_combining_mark(cp)
+                        is_space: cp == 32u32
+                        has_gpos: false
+                        lig_comp_idx: 0u8
+                        feat_mask: 0u8
+                        x_off_1000: 0.0f32
+                        y_off_1000: 0.0f32
+                        src_mask: 1u32
+                        src_base: (span.start + k).to_u32()
+                    })
+                }
+                let latn_ls = if allow_liga {
+                    ttf.latn_liga_calt_lookups.view_of()
+                } else {
+                    ttf.latn_calt_lookups.view_of()
+                }
+                let _ = ot_run_lookups(ttf, b, gsub_off, gsub_end, gdef_off, gdef_end, latn_ls, 0u8, mut items)
+                ot_sync_marks(ttf, b, gdef_off, gdef_end, mut items)
+                for li in 0..items.len() {
+                    let pc = std.u32.popcount(items[li].src_mask)
+                    if pc > 2u32 || (pc == 2u32 && (items[li].to_uni_cp & LIGA_PAIR_FLAG) == 0u32) {
+                        items[li].to_uni_cp = MULTI_SRC_CP
                     }
                 }
             } else {
@@ -6339,10 +6586,10 @@ priv fn font_push_cached_word(mut entry: RegisteredTtf, text: str, ws: u64, we: 
     }
 }
 
-priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, tabular: bool) -> Vec<ShapedGlyphItem> {
+priv fn font_shape_complex_cached(mut entry: RegisteredTtf, text: str, allow_liga: bool, tabular: bool, allow_calt: bool = true) -> Vec<ShapedGlyphItem> {
     let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
-    if !allow_liga || tabular || entry.ttf.has_space_in_gsub || text.is_empty() || !ok_rtl {
-        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, tabular)
+    if !allow_liga || !allow_calt || tabular || entry.ttf.has_space_in_gsub || text.is_empty() || !ok_rtl {
+        let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, true, tabular, allow_calt)
         font_resolve_multi_cps(mut entry, text, mut items)
         return items
     }
@@ -6387,21 +6634,25 @@ pub fn FontRegistry.measure_text_mut(
     ligatures: FontLigatures = FontLigatures.Normal,
     numeric: FontNumeric = FontNumeric.Normal,
 ) -> f64 {
-    if font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len() && font_needs_complex_shaping(text) {
+    if font_id >= 14 && (font_id - 14).to_u64() < reg.ttfs.len() {
         let idx = (font_id - 14).to_u64()
-        let tabular = ttf_numeric_active(reg.ttfs[idx].ttf, numeric)
-        if ligatures.enabled(letter_spacing) && !tabular && !reg.ttfs[idx].ttf.has_space_in_gsub {
-            let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
-            if ok_rtl && !has_sp {
-                if font_word_cache_get_or_shape(mut reg.ttfs[idx], text, 0, text.len()) is .Some(si) {
-                    let ca = reg.ttfs[idx].word_cache_adv[si].to_f64()
-                    return font_items_width_pt(ca, reg.ttfs[idx].word_cache_k1000[si].to_f64(), font_size, reg.ttfs[idx].ttf.units_per_em)
+        let allow_calt = ligatures.calt_enabled(letter_spacing)
+        if font_needs_complex_shaping(text) || ttf_text_needs_calt(reg.ttfs[idx].ttf, text, allow_calt) {
+            let allow_liga = ligatures.enabled(letter_spacing)
+            let tabular = ttf_numeric_active(reg.ttfs[idx].ttf, numeric)
+            if allow_liga && allow_calt && !tabular && !reg.ttfs[idx].ttf.has_space_in_gsub {
+                let (ok_rtl, has_sp) = font_is_pure_rtl_cacheable(text)
+                if ok_rtl && !has_sp {
+                    if font_word_cache_get_or_shape(mut reg.ttfs[idx], text, 0, text.len()) is .Some(si) {
+                        let ca = reg.ttfs[idx].word_cache_adv[si].to_f64()
+                        return font_items_width_pt(ca, reg.ttfs[idx].word_cache_k1000[si].to_f64(), font_size, reg.ttfs[idx].ttf.units_per_em)
+                    }
                 }
             }
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, allow_liga, tabular, allow_calt)
+            let (w_adv, w_k1000, bcnt) = font_measure_items(reg.ttfs[idx].ttf, items.view_of())
+            return font_items_width_pt(w_adv, w_k1000, font_size, reg.ttfs[idx].ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
-        let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), tabular)
-        let (w_adv, w_k1000, bcnt) = font_measure_items(reg.ttfs[idx].ttf, items.view_of())
-        return font_items_width_pt(w_adv, w_k1000, font_size, reg.ttfs[idx].ttf.units_per_em) + bcnt.to_f64() * letter_spacing
     }
     reg.measure_text(font_id, text, font_size, letter_spacing, ligatures, numeric)
 }
@@ -6474,14 +6725,15 @@ pub fn FontRegistry.measure_text(
         let entry = reg.ttfs[idx]
         let eff_sz = font_blink_effective_size(font_size)
         let tabular = ttf_numeric_active(entry.ttf, numeric)
-        if font_needs_complex_shaping(text) {
-            if ligatures.enabled(letter_spacing) && !tabular && !entry.word_cache_slots.is_empty() {
+        let allow_calt = ligatures.calt_enabled(letter_spacing)
+        if font_needs_complex_shaping(text) || ttf_text_needs_calt(entry.ttf, text, allow_calt) {
+            let allow_liga = ligatures.enabled(letter_spacing)
+            if allow_liga && allow_calt && !tabular && !entry.word_cache_slots.is_empty() {
                 if font_word_cache_lookup(entry, text, 0, text.len()) is .Some(si) {
                     return font_items_width_pt(entry.word_cache_adv[si].to_f64(), entry.word_cache_k1000[si].to_f64(), font_size, entry.ttf.units_per_em)
                 }
             }
-            let allow_liga = ligatures.enabled(letter_spacing)
-            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, tabular)
+            let items = font_shape_complex_ttf_ex(entry.ttf, text, allow_liga, false, tabular, allow_calt)
             let (w_adv, w_k1000, bcnt) = font_measure_items(entry.ttf, items.view_of())
             return font_items_width_pt(w_adv, w_k1000, font_size, entry.ttf.units_per_em) + bcnt.to_f64() * letter_spacing
         }
@@ -6918,12 +7170,14 @@ pub fn FontRegistry.shape_run_into(
         // The run's width uses measure_text's advances (the glyphs are drawn with the /W array's).
         let adv_k = font_adv_pt_per_unit(font_size, reg.ttfs[idx].ttf.units_per_em)
         let allow_liga = ligatures.enabled(letter_spacing) && !reg.ttfs[idx].ttf.gsub_ligas.is_empty()
+        let allow_calt = ligatures.calt_enabled(letter_spacing)
+        let needs_calt = ttf_text_needs_calt(reg.ttfs[idx].ttf, text, allow_calt)
         let has_kern = reg.ttfs[idx].ttf.has_kern
         let tabular = ttf_numeric_active(reg.ttfs[idx].ttf, numeric)
         let n = text.len()
         // Ultra-fast batch-chunk ASCII loop BEFORE font_needs_complex_shaping (printable ASCII is never complex!)
         let did_fast_ascii = false
-        if !has_kern && !allow_liga && !tabular && word_spacing == 0.0 && ligatures.enabled(letter_spacing) && n > 0 {
+        if !has_kern && !allow_liga && !needs_calt && !tabular && word_spacing == 0.0 && ligatures.enabled(letter_spacing) && n > 0 {
             let ci = pool.gid_count >> 13u64
             if ci < pool.gid_chunks.len() && (pool.gid_count & 8191u64) + n <= 8192u64 {
                 let all_cached = for bi in 0..n {
@@ -6945,14 +7199,14 @@ pub fn FontRegistry.shape_run_into(
         }
         if did_fast_ascii {
             // Already shaped into TextRunPool with zero extra scans!
-        } else if font_needs_complex_shaping(text) {
+        } else if needs_calt || font_needs_complex_shaping(text) {
             // S1 Pass 1 + Pass 2 (#358, #368):
             // - Pass 1 (pool.gid_chunks): contiguous visual-LTR baseline bases with empty-outline 0-advance
             //   mark GIDs (orig_gid = 0xFFFFu16). Intra-word PairPos kerns & silent MultipleSubst connectors
             //   are absorbed into width-adjusted alias GIDs (/W + hmtx) -> ZERO phantom intra-word spaces!
             // - Pass 2 (mark_y_tmp triples [dx_pt, dy_pt, silent_gid_f32]): sparse positioned visible marks
             //   & silent connectors using silent alias GIDs (cp == 0, omitted from /ToUnicode). 0.0000 MAE!
-            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), tabular)
+            let items = font_shape_complex_cached(mut reg.ttfs[idx], text, ligatures.enabled(letter_spacing), tabular, allow_calt)
             let ni = items.len()
             let ls_1000 = if eff_font_size > 0.0 { letter_spacing * 1000.0 / eff_font_size } else { 0.0 }
             let ws_1000 = if eff_font_size > 0.0 { word_spacing * 1000.0 / eff_font_size } else { 0.0 }

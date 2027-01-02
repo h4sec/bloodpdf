@@ -3854,3 +3854,172 @@ test "ffi is formed and written back as three letters in text that needs complex
     assert found
     assert build_to_unicode_cmap(reg.ttfs[0].to_unicode.view_of()).contains("<006600660069>")
 }
+
+priv fn font_test_calt_data_uri() -> str {
+    "data:font/ttf;base64,AAEAAAALAIAAAwAwR1NVQoRukhAAAAOIAAAAiE9TLzJFAEQdAAABOAAAAGBjbWFwAHkBAwAAAbwAAABEZ2x5ZtI1mckAAAIUAAAA0GhlYWQwjR3iAAAAvAAAADZoaGVhBd4CLwAAAPQAAAAkaG10eA+gAV4AAAGYAAAAImxvY2EA0AERAAACAAAAABRtYXhwAAsABgAAARgAAAAgbmFtZaLVa9cAAALkAAAAY3Bvc3TF7WTDAAADSAAAAD4AAQAAAAEAAMa3dz5fDzz1AAMD6AAAAADnXW0jAAAAAOddbSMAMgAAAooCvAAAAAMAAgAAAAAAAAABAAADIP84AAACvAAyADICigABAAAAAAAAAAAAAAAAAAAACAABAAAACQAEAAEAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAMCBQGQAAUABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAD8/Pz8AAAAgAHkDIP84AAADIADIAAAAAAAAAAAAAAAAAAAAIAADAfQAMgD6AAAB9AAyAfQAMgH0ADIB9AAyAfQAMgK8ADIAMgAAAAAAAgAAAAMAAAAUAAMAAQAAABQABAAwAAAACAAIAAIAAAAgAGMAef//AAAAIABhAHj////h/6H/jQABAAAAAAAAAAAAAAANAA0AGgAnADQAQQBOAFsAaAABADIAAAHCArwAAwAAMxEhETIBkAK8/UQAAAEAMgAAAcIBkAADAAAzESERMgGQAZD+cAAAAQAyAAABwgH0AAMAADMRIREyAZAB9P4MAAABADIAAAHCAlgAAwAAMxEhETIBkAJY/agAAAEAMgAAAcIBkAADAAAzESERMgGQAZD+cAAAAQAyAAABwgH0AAMAADMRIREyAZAB9P4MAAABADIAAAKKArwAAwAAMxEhETICWAK8/UQAAAEAMgAAAooCvAADAAAzESERMgJYArz9RAAAAAAEADYAAQAAAAAAAQAIAAAAAQAAAAAAAgAHAAgAAwABBAkAAQAQAA8AAwABBAkAAgAOAB9DYWx0VGVzdFJlZ3VsYXIAQwBhAGwAdABUAGUAcwB0AFIAZQBnAHUAbABhAHIAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACQAAAAMARABFAEYAWwBcAQIBAwVhX2JfYwN4X3kAAAABAAAACgAmAEAAAkRGTFQADmxhdG4ADgAEAAAAAP//AAIAAAABAAJjYWx0AA5saWdhABQAAAABAAEAAAABAAAAAgAGACYABAAAAAEACAABABIAAQAIAAEABAAIAAIABgABAAEABQAEAAAAAQAIAAEAFAABAAgAAQAEAAcAAwADAAQAAQABAAI="
+}
+
+// Synthetic TTF with GSUB Type 6 (ChainContextSubst Format 3) under `calt`:
+// Glyphs: 0=.notdef, 1='a' (500), 2='b' (500), 3='c' (500), 4='a_alt' (800).
+// Lookup 0 (Type 1 Format 2 SingleSubst): GID 1 ('a') -> GID 4 ('a_alt').
+// Lookup 1 (Type 6 Format 3 ChainContextSubst): input [1] followed by lookahead [2] -> apply Lookup 0 at seqIndex 0.
+priv fn font_test_build_calt_type6_ttf() -> Vec<u8> {
+    let sg = font_test_simple_glyph()
+    let widths: [u16; 5] = [500u16, 500u16, 500u16, 500u16, 800u16]
+    let glyf = std.bytes.Bytes.new()
+    let loca = std.bytes.Bytes.new()
+    let hmtx = std.bytes.Bytes.new()
+    for i in 0u64..5u64 {
+        loca.push_u32_be(glyf.len().to_u32())
+        glyf.push_bytes(sg.view_of())
+        hmtx.push_u16_be(widths[i]); hmtx.push_u16_be(0u16)
+    }
+    loca.push_u32_be(glyf.len().to_u32())
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(0x0001_0000u32); head.push_u32_be(0x0001_0000u32)
+    head.push_u32_be(0u32); head.push_u32_be(0x5F0F_3CF5u32)
+    head.push_u16_be(0u16); head.push_u16_be(1000u16)
+    head.push_u64_be(0u64); head.push_u64_be(0u64)
+    head.push_u16_be(0u16); head.push_u16_be(0u16); head.push_u16_be(800u16); head.push_u16_be(700u16)
+    head.push_u16_be(0u16); head.push_u16_be(8u16); head.push_u16_be(2u16)
+    head.push_u16_be(1u16); head.push_u16_be(0u16)
+    let hhea = std.bytes.Bytes.new()
+    hhea.push_u32_be(0x0001_0000u32); hhea.push_u16_be(800u16); hhea.push_u16_be(0xFF38u16)
+    hhea.push_u16_be(0u16); hhea.push_u16_be(800u16)
+    for _ in 0..11 { hhea.push_u16_be(0u16) }
+    hhea.push_u16_be(5u16)
+    let maxp = std.bytes.Bytes.new()
+    maxp.push_u32_be(0x0001_0000u32); maxp.push_u16_be(5u16)
+    for _ in 0..13 { maxp.push_u16_be(4u16) }
+
+    // cmap Format 12: 'a'->1, 'b'->2, 'c'->3
+    let cmap = std.bytes.Bytes.new()
+    cmap.push_u16_be(0u16); cmap.push_u16_be(1u16)
+    cmap.push_u16_be(3u16); cmap.push_u16_be(10u16); cmap.push_u32_be(12u32)
+    cmap.push_u16_be(12u16); cmap.push_u16_be(0u16); cmap.push_u32_be(28u32); cmap.push_u32_be(0u32); cmap.push_u32_be(1u32)
+    cmap.push_u32_be(97u32); cmap.push_u32_be(99u32); cmap.push_u32_be(1u32)
+
+    // GSUB v1.0:
+    // Header (10B): major=1, minor=0, scriptList=10, featureList=30, lookupList=44
+    let gsub = std.bytes.Bytes.new()
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(10u16); gsub.push_u16_be(30u16); gsub.push_u16_be(44u16)
+    // ScriptList @10 (20B): 1 script 'latn' -> offset 8 (@18): defaultLangSys=4 (@22): lookupOrder=0, req=FFFF, featCount=1, featIdx=0
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(108, 97, 116, 110)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(4u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(0xFFFFu16); gsub.push_u16_be(1u16); gsub.push_u16_be(0u16)
+    // FeatureList @30 (14B): 1 feature 'calt' -> offset 8 (@38): params=0, lookupCount=1, lookupIdx=1
+    gsub.push_u16_be(1u16)
+    gsub.push_u32_be(font_tag(99, 97, 108, 116)); gsub.push_u16_be(8u16)
+    gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // LookupList @44: count=2, off[0]=6 (@50), off[1]=28 (@72)
+    gsub.push_u16_be(2u16); gsub.push_u16_be(6u16); gsub.push_u16_be(28u16)
+    // Lookup 0 @50 (22B): Type 1 SingleSubst, flag=0, subCount=1, subOff=8 (@58)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    // Subtable 0 @58 (14B): Format 2, covOff=8 (@66), glyphCount=1, subst[0]=4; Coverage @66: fmt=1, cnt=1, gid=1
+    gsub.push_u16_be(2u16); gsub.push_u16_be(8u16); gsub.push_u16_be(1u16); gsub.push_u16_be(4u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    // Lookup 1 @72: Type 6 ChainContextSubst, flag=0, subCount=1, subOff=8 (@80)
+    gsub.push_u16_be(6u16); gsub.push_u16_be(0u16); gsub.push_u16_be(1u16); gsub.push_u16_be(8u16)
+    // Subtable 1 @80: Format 3:
+    // fmt(2)+backCnt(2)+inCnt(2)+inCov0(2)+lookCnt(2)+lookCov0(2)+substCnt(2)+seqIdx(2)+lookupIdx(2) = 18B
+    // inCov @+18: fmt=1, cnt=1, gid=1 (6B)
+    // lookCov @+24: fmt=1, cnt=1, gid=2 (6B)
+    gsub.push_u16_be(3u16)
+    gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(18u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(24u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(0u16); gsub.push_u16_be(0u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(1u16)
+    gsub.push_u16_be(1u16); gsub.push_u16_be(1u16); gsub.push_u16_be(2u16)
+
+    let tables: Vec<FontOutTable> = [
+        FontOutTable { tag: font_tag(71, 83, 85, 66), data: gsub.into_vec() },
+        FontOutTable { tag: font_tag(99, 109, 97, 112), data: cmap.into_vec() },
+        FontOutTable { tag: font_tag(103, 108, 121, 102), data: glyf.into_vec() },
+        FontOutTable { tag: font_tag(104, 101, 97, 100), data: head.into_vec() },
+        FontOutTable { tag: font_tag(104, 104, 101, 97), data: hhea.into_vec() },
+        FontOutTable { tag: font_tag(104, 109, 116, 120), data: hmtx.into_vec() },
+        FontOutTable { tag: font_tag(108, 111, 99, 97), data: loca.into_vec() },
+        FontOutTable { tag: font_tag(109, 97, 120, 112), data: maxp.into_vec() },
+    ]
+    font_assemble_sfnt(mut tables)
+}
+
+test "gh316 latin calt feature applies by default with ToUnicode and respects no-contextual" {
+    let uri = font_test_calt_data_uri()
+    let reg = FontRegistry.new()
+    let warns = reg.register_font_faces([
+        FontFaceRule { family: "CaltTest", weight: 400, style: FontStyle.Normal, src_data_uri: uri.clone(), src_bytes: [] }
+    ])
+    assert warns.is_empty()
+    let fid = reg.resolve(["CaltTest"], 400, FontStyle.Normal)
+    let k = font_adv_pt_per_unit(30.0, 1000u16) // 40px = 30pt
+
+    // Default (normal): both `abc` (calt) and `xy` (liga) shape to 1 glyph of 700 units (21pt = 28px).
+    let w_abc = reg.measure_text(fid, "abc", 30.0, 0.0)
+    let w_xy = reg.measure_text(fid, "xy", 30.0, 0.0)
+    assert std.f64.abs(w_abc - 700.0 * k) < 1.0e-6
+    assert std.f64.abs(w_abc - w_xy) < 1.0e-6
+
+    let run_abc = reg.shape_run(fid, "abc", 30.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run_abc.gids.len() == 1u64
+    assert std.f64.abs(run_abc.width - w_abc) < 1.0e-6
+
+    // /ToUnicode maps the `calt` ligature back to "abc" (<006100620063>).
+    let res = reg.finalize_resources()
+    assert res.len() == 1u64
+    assert res[0].to_unicode_cmap.contains("<006100620063>")
+
+    // Non-zero letter-spacing disables both `calt` and `liga` (Chrome 159: abc_ls=66px, xy_ls=44px at 40px + 2px ls).
+    let w_abc_ls = reg.measure_text(fid, "abc", 30.0, 1.5)
+    assert std.f64.abs(w_abc_ls - (1500.0 * 0.03 + 4.5)) < 1.0e-4
+
+    // Type 6 ChainContextSubst under `calt`: `ab` substitutes `a` (500 -> 800), `ac` stays 500 + 500 = 1000.
+    let reg6 = FontRegistry.new()
+    let fid6 = try {
+        reg6.register_ttf_owned(FontInput { family: "CaltType6", weight: 400, style: FontStyle.Normal, data: font_test_build_calt_type6_ttf() })?
+    } catch { PdfError { .. } => { assert false; return } }
+    assert std.f64.abs(reg6.measure_text(fid6, "ab", 30.0, 0.0) - 1300.0 * k) < 1.0e-6
+    assert std.f64.abs(reg6.measure_text(fid6, "ac", 30.0, 0.0) - 1000.0 * k) < 1.0e-6
+    let run6 = reg6.shape_run(fid6, "ab", 30.0, Color.black(), 0.0, 0.0, 0.0, 0.0)
+    assert run6.gids.len() == 2u64
+    assert std.f64.abs(run6.width - 1300.0 * k) < 1.0e-6
+
+    // End-to-end HTML/CSS: `font-variant-ligatures: no-contextual`, `no-common-ligatures`, `none`, `font-feature-settings`.
+    let html = """
+    <html><head><style>
+      @font-face { font-family: CaltTest; src: url('$uri') format('truetype'); }
+      body { margin: 0; }
+      .t { font: 40px CaltTest; display: inline-block; }
+    </style></head><body>
+      <span id="abc_norm" class="t">abc</span>
+      <span id="abc_nocalt" class="t" style="font-variant-ligatures: no-contextual">abc</span>
+      <span id="abc_noliga" class="t" style="font-variant-ligatures: no-common-ligatures">abc</span>
+      <span id="abc_none" class="t" style="font-variant-ligatures: none">abc</span>
+      <span id="abc_ffs0" class="t" style="font-feature-settings: 'calt' 0">abc</span>
+      <span id="xy_norm" class="t">xy</span>
+      <span id="xy_nocalt" class="t" style="font-variant-ligatures: no-contextual">xy</span>
+      <span id="xy_noliga" class="t" style="font-variant-ligatures: no-common-ligatures">xy</span>
+      <span id="xy_ffs0" class="t" style="font-feature-settings: 'liga' 0">xy</span>
+    </body></html>
+    """
+    let dom = parse_html(html)
+    let sheet = parse_stylesheet(dom.styles[0])
+    let styled = compute_styles(dom, sheet, 500.0, 500.0)
+    let e2e_fonts = FontRegistry.new()
+    let e2e_warns = e2e_fonts.register_font_faces(sheet.font_faces)
+    assert e2e_warns.is_empty()
+    let lo = layout_document(move dom, move styled, mut e2e_fonts, 500.0, 500.0, 500.0, 500.0)
+    // 28px = 21pt, 60px = 45pt, 40px = 30pt (Chrome 159 ground truth)
+    assert lt_approx(lt_must_id(lo, "abc_norm").rect.w, 21.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "abc_nocalt").rect.w, 45.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "abc_noliga").rect.w, 21.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "abc_none").rect.w, 45.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "abc_ffs0").rect.w, 45.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "xy_norm").rect.w, 21.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "xy_nocalt").rect.w, 21.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "xy_noliga").rect.w, 30.0, 0.2)
+    assert lt_approx(lt_must_id(lo, "xy_ffs0").rect.w, 30.0, 0.2)
+}

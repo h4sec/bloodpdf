@@ -6665,3 +6665,108 @@ test "test_pr326_negative_y_table_still_hoists_cell_edge_break" {
     assert pt_page_contains_text(out.pages[1], "ROW2B")
     assert pt_page_contains_text(out.pages[1], "ROW3")
 }
+
+test "gh313 break-after avoid heading keeps only first lines of following splittable block" {
+    // Content height = 180pt (keep_cap = 81pt).
+    // Filler = 110pt -> 70pt left on page 1.
+    // Heading = 20pt -> 50pt left below heading.
+    // Next div = 4 lines * 20pt = 80pt (<= 81pt keep_cap!).
+    // Chrome keeps heading + first 2 lines (orphans=2 -> 40pt <= 50pt) on page 1 and splits lines 3-4 to page 2.
+    let html = """
+    <html><head><style>
+      @page { size: 400pt 220pt; margin: 20pt; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      h2 { margin: 0; font: 14pt/20pt Helvetica; break-after: avoid; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 110pt">FILLER</div>
+      <h2>HEAD-SPLIT</h2>
+      <div><p>LINE-ONE<br>LINE-TWO<br>LINE-THREE<br>LINE-FOUR</p></div>
+    </body></html>
+    """
+    let out = pt_run_paginate(html, RenderOptions.default())
+    assert out.pages.len() == 2u64
+    assert pt_page_contains_text(out.pages[0], "HEAD-SPLIT")
+    assert pt_page_contains_text(out.pages[0], "LINE-ONE")
+    assert pt_page_contains_text(out.pages[0], "LINE-TWO")
+    assert !pt_page_contains_text(out.pages[0], "LINE-THREE")
+    assert pt_page_contains_text(out.pages[1], "LINE-THREE")
+    assert pt_page_contains_text(out.pages[1], "LINE-FOUR")
+
+    // Exact #313 scenario: nested wrapper around splittable paragraphs stays on page 1.
+    let nested = """
+    <html><head><style>
+      @page { size: 400pt 220pt; margin: 20pt; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      h2 { margin: 0; font: 14pt/20pt Helvetica; break-after: avoid; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 110pt">FILLER</div>
+      <h2>HEAD-NESTED</h2>
+      <div><div><p>N1<br>N2<br>N3<br>N4</p></div></div>
+    </body></html>
+    """
+    let out_nested = pt_run_paginate(nested, RenderOptions.default())
+    assert out_nested.pages.len() == 2u64
+    assert pt_page_contains_text(out_nested.pages[0], "HEAD-NESTED")
+    assert pt_page_contains_text(out_nested.pages[0], "N1")
+    assert pt_page_contains_text(out_nested.pages[0], "N2")
+    assert pt_page_contains_text(out_nested.pages[1], "N3")
+
+    // When following div has break-inside: avoid, heading + entire div move to page 2.
+    let avoid_inside = """
+    <html><head><style>
+      @page { size: 400pt 220pt; margin: 20pt; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      h2 { margin: 0; font: 14pt/20pt Helvetica; break-after: avoid; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 110pt">FILLER</div>
+      <h2>HEAD-AVOID</h2>
+      <div style="break-inside: avoid"><p>A1<br>A2<br>A3<br>A4</p></div>
+    </body></html>
+    """
+    let out_avoid = pt_run_paginate(avoid_inside, RenderOptions.default())
+    assert out_avoid.pages.len() == 2u64
+    assert !pt_page_contains_text(out_avoid.pages[0], "HEAD-AVOID")
+    assert pt_page_contains_text(out_avoid.pages[1], "HEAD-AVOID")
+    assert pt_page_contains_text(out_avoid.pages[1], "A1")
+
+    // When remaining height cannot fit heading + orphans (20 + 40 = 60pt > 45pt), heading moves to page 2.
+    let tight = """
+    <html><head><style>
+      @page { size: 400pt 220pt; margin: 20pt; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      h2 { margin: 0; font: 14pt/20pt Helvetica; break-after: avoid; }
+      p { margin: 0; }
+    </style></head><body>
+      <div style="height: 135pt">FILLER</div>
+      <h2>HEAD-TIGHT</h2>
+      <div><p>T1<br>T2<br>T3<br>T4</p></div>
+    </body></html>
+    """
+    let out_tight = pt_run_paginate(tight, RenderOptions.default())
+    assert out_tight.pages.len() == 2u64
+    assert !pt_page_contains_text(out_tight.pages[0], "HEAD-TIGHT")
+    assert pt_page_contains_text(out_tight.pages[1], "HEAD-TIGHT")
+    assert pt_page_contains_text(out_tight.pages[1], "T1")
+
+    // Single-line padded <p> after heading must not orphan heading when padding-bottom doesn't fit.
+    let padded = """
+    <html><head><style>
+      @page { size: 400pt 220pt; margin: 20pt; }
+      body { margin: 0; font: 12pt/20pt Helvetica; }
+      h2 { margin: 0; font: 14pt/20pt Helvetica; break-after: avoid; }
+      p { margin: 0; padding: 15pt 0; }
+    </style></head><body>
+      <div style="height: 120pt">FILLER</div>
+      <h2>HEAD-PAD</h2>
+      <p>ONLY-ONE-LINE</p>
+    </body></html>
+    """
+    let out_pad = pt_run_paginate(padded, RenderOptions.default())
+    assert out_pad.pages.len() == 2u64
+    assert !pt_page_contains_text(out_pad.pages[0], "HEAD-PAD")
+    assert pt_page_contains_text(out_pad.pages[1], "HEAD-PAD")
+    assert pt_page_contains_text(out_pad.pages[1], "ONLY-ONE-LINE")
+}

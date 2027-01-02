@@ -3271,15 +3271,39 @@ priv fn single_line_height(st: ComputedStyle) -> f64 {
     if st.line_height_is_mult { st.font_size * st.line_height } else { st.line_height }
 }
 
+priv fn next_inflow_nonfloat_idx(children: [LayoutBox], from: u64, style_pool: StylePool) -> u64 {
+    let k = from
+    while k < children.len() {
+        let ch = children[k]
+        if !is_out_of_flow(ch, style_pool) && style_pool.styles[ch.style_id.to_u64()].float == FloatKind.None {
+            break
+        }
+        k += 1u64
+    }
+    k
+}
+
 priv fn min_keep_height_for_next(b: LayoutBox, style_pool: StylePool, edge_pool: EdgePool, max_cap: f64) -> f64 {
+    min_keep_height_for_next_depth(b, style_pool, edge_pool, max_cap, 0u32)
+}
+
+priv fn min_keep_height_for_next_depth(
+    b: LayoutBox,
+    style_pool: StylePool,
+    edge_pool: EdgePool,
+    max_cap: f64,
+    depth: u32,
+) -> f64 {
     let st = style_pool.styles[b.style_id.to_u64()]
-    if st.break_inside == BreakValue.Avoid {
+    if depth >= MAX_PAGINATE_DEPTH || st.break_inside == BreakValue.Avoid || is_atomic_kind(b.kind) {
         return b.rect.h
     }
     let e = edge_pool.edges[b.edges_id.to_u64()]
+    let top_inset = e.padding.top + e.border.top
+    let bot_inset = e.padding.bottom + e.border.bottom
     if b.kind == BoxKind.Table && !b.children.is_empty() {
         // Keep heading with at least table top chrome + header + first row (even when table <= 45% page height).
-        let h = if st.border_collapse == BorderCollapse.Collapse { 0.0 } else { e.padding.top + e.border.top }
+        let h = if st.border_collapse == BorderCollapse.Collapse { 0.0 } else { top_inset }
         let found_row = for i in 0..b.children.len() {
             let child = b.children[i]
             if child.kind == BoxKind.Block
@@ -3306,39 +3330,146 @@ priv fn min_keep_height_for_next(b: LayoutBox, style_pool: StylePool, edge_pool:
             return f64_min(h, f64_min(b.rect.h, max_cap))
         }
     }
-    if b.rect.h <= max_cap {
-        return b.rect.h
-    }
-    if all_children_are_text_lines(b) && !b.children.is_empty() {
+    if all_children_are_text_lines(b) {
         let count = std.num.min(b.children.len(), std.num.max(st.orphans.to_u64(), 1u64))
-        let h = e.padding.top + e.border.top
-        for i in 0..count {
-            h = h + b.children[i].rect.h
+        let last_line = b.children[count - 1u64]
+        let h = f64_max(top_inset, last_line.rect.y + last_line.rect.h - b.rect.y)
+        if st.clone_decoration || (b.children.len() == 1u64 && b.rect.h <= h + bot_inset + 0.5) {
+            h = h + bot_inset
         }
-        return f64_min(h, max_cap)
+        return f64_min(f64_max(0.0, h), b.rect.h)
     }
     if !b.children.is_empty() {
-        let first_keep = if b.kind == BoxKind.Grid || b.kind == BoxKind.Flex {
-            min_keep_height_for_next(b.children[0], style_pool, edge_pool, max_cap)
+        if b.kind == BoxKind.Grid || is_flex_row(b, style_pool) {
+            let has_flow = false
+            let min_y = std.f64.INFINITY
+            for ch in b.children {
+                if is_out_of_flow(ch, style_pool) { continue }
+                has_flow = true
+                if ch.rect.y < min_y { min_y = ch.rect.y }
+            }
+            if has_flow {
+                let single_row_flex = is_flex_row(b, style_pool) && !has_wrapped_lines(b, style_pool)
+                let need = top_inset
+                let all_unbreakable = true
+                let max_margin_end = top_inset
+                for ch in b.children {
+                    if is_out_of_flow(ch, style_pool) { continue }
+                    if !single_row_flex && ch.rect.y > min_y + 1.0 { continue }
+                    let ch_keep = min_keep_height_for_next_depth(ch, style_pool, edge_pool, max_cap, depth + 1u32)
+                    if ch_keep + 0.5 < ch.rect.h || can_break_inside(ch, style_pool, depth + 1u32) {
+                        all_unbreakable = false
+                    }
+                    let rel_y = f64_max(0.0, ch.rect.y - b.rect.y)
+                    need = f64_max(need, rel_y + ch_keep)
+                    if single_row_flex {
+                        let ce = edge_pool.edges[ch.edges_id.to_u64()]
+                        max_margin_end = f64_max(max_margin_end, ch.rect.y + ch.rect.h - b.rect.y + ce.margin.bottom)
+                    }
+                }
+                if st.clone_decoration {
+                    need = need + bot_inset
+                } else if single_row_flex && !has_definite_block_size(st) && all_unbreakable
+                    && b.rect.h <= max_margin_end + bot_inset + 0.5
+                {
+                    need = f64_max(need, b.rect.h)
+                }
+                return f64_min(f64_max(0.0, need), b.rect.h)
+            }
         } else {
-            b.children[0].rect.h
+            let first_idx: u64 = 0u64
+            while first_idx < b.children.len() && is_out_of_flow(b.children[first_idx], style_pool) {
+                first_idx += 1u64
+            }
+            if first_idx < b.children.len() {
+                let first_ch = b.children[first_idx]
+                if first_ch.kind == BoxKind.TextLine {
+                    let run_end = first_idx + 1u64
+                    while run_end < b.children.len() && b.children[run_end].kind == BoxKind.TextLine {
+                        run_end += 1u64
+                    }
+                    let run_len = run_end - first_idx
+                    let count = std.num.min(run_len, std.num.max(st.orphans.to_u64(), 1u64))
+                    let last_line = b.children[first_idx + count - 1u64]
+                    let h = f64_max(top_inset, last_line.rect.y + last_line.rect.h - b.rect.y)
+                    let no_flow_after = has_no_flow_child_after(b, run_end - 1u64, style_pool)
+                    if st.clone_decoration || (run_len == 1u64 && no_flow_after && b.rect.h <= h + bot_inset + 0.5) {
+                        h = h + bot_inset
+                    }
+                    return f64_min(f64_max(0.0, h), b.rect.h)
+                }
+                let first_keep = min_keep_height_for_next_depth(first_ch, style_pool, edge_pool, max_cap, depth + 1u32)
+                let need = f64_max(top_inset, f64_max(0.0, first_ch.rect.y - b.rect.y) + first_keep)
+                let end_idx = first_idx
+                if style_pool.styles[first_ch.style_id.to_u64()].float == FloatKind.None {
+                    let cur_ba = effective_break_after(first_ch, style_pool, 0u32)
+                    let nxt = next_inflow_nonfloat_idx(b.children.view_of(), first_idx + 1u64, style_pool)
+                    if nxt < b.children.len()
+                        && pair_avoids_break(cur_ba, effective_break_before(b.children[nxt], style_pool, 0u32))
+                    {
+                        need = f64_max(need, f64_max(0.0, first_ch.rect.y + first_ch.rect.h - b.rect.y))
+                        while true {
+                            let nxt_ch = b.children[nxt]
+                            end_idx = nxt
+                            let nxt_ba = effective_break_after(nxt_ch, style_pool, 0u32)
+                            let after_nxt = next_inflow_nonfloat_idx(b.children.view_of(), nxt + 1u64, style_pool)
+                            let continues = after_nxt < b.children.len()
+                                && pair_avoids_break(nxt_ba, effective_break_before(b.children[after_nxt], style_pool, 0u32))
+                            if continues {
+                                need = f64_max(need, f64_max(0.0, nxt_ch.rect.y + nxt_ch.rect.h - b.rect.y))
+                                nxt = after_nxt
+                            } else {
+                                let nxt_keep = min_keep_height_for_next_depth(nxt_ch, style_pool, edge_pool, max_cap, depth + 1u32)
+                                need = f64_max(need, f64_max(0.0, nxt_ch.rect.y - b.rect.y) + nxt_keep)
+                                break
+                            }
+                        }
+                    }
+                }
+                if st.clone_decoration {
+                    need = need + bot_inset
+                } else if (b.kind == BoxKind.Block || top_inset <= 0.0)
+                    && bot_inset > 0.0
+                    && has_no_flow_child_after(b, end_idx, style_pool)
+                {
+                    let last_ch = b.children[end_idx]
+                    let last_end = last_ch.rect.y + last_ch.rect.h - b.rect.y
+                    let end_space = bot_inset + edge_pool.edges[last_ch.edges_id.to_u64()].margin.bottom
+                    if style_pool.styles[last_ch.style_id.to_u64()].float == FloatKind.None
+                        && !(b.kind == BoxKind.Block && has_tight_break(last_ch, style_pool, edge_pool, depth + 1u32))
+                        && !can_break_inside(last_ch, style_pool, depth + 1u32)
+                        && b.rect.h - last_end <= end_space + FIT_SLACK
+                    {
+                        need = f64_max(need, b.rect.h)
+                    }
+                }
+                return f64_min(f64_max(0.0, need), b.rect.h)
+            }
         }
-        return f64_min(e.padding.top + e.border.top + first_keep, max_cap)
     }
     if b.kind == BoxKind.Block {
-        let st_b = style_pool.styles[b.style_id.to_u64()]
-        let is_mono = st_b.has_any_transform() || !st_b.filters.is_empty()
-            || st_b.overflow != Overflow.Visible || st_b.opacity < 0.999
+        let is_mono = st.has_any_transform() || !st.filters.is_empty()
+            || st.overflow != Overflow.Visible || st.opacity < 0.999
         if !is_mono {
             if b.run_len == 0u16 {
-                return f64_min(b.rect.h, f64_max(e.padding.top + e.border.top, 0.0))
+                if has_definite_block_size(st) {
+                    let min_h = top_inset + (if st.clone_decoration { bot_inset } else { 0.0 })
+                    if min_h <= 0.0 && b.rect.h > 0.0 {
+                        min_h = 0.1
+                    }
+                    return f64_min(b.rect.h, min_h)
+                }
+                return f64_min(b.rect.h, max_cap)
             }
-            let lh_pt = single_line_height(st_b)
-            let first_line_h = e.padding.top + e.border.top + lh_pt
-            if b.rect.h > first_line_h + e.padding.bottom + e.border.bottom + 0.5 {
-                return f64_min(b.rect.h, first_line_h)
+            let lh_pt = single_line_height(st)
+            let first_line_h = top_inset + lh_pt
+            if b.rect.h > first_line_h + bot_inset + 0.5 {
+                let keep_h = if st.clone_decoration { first_line_h + bot_inset } else { first_line_h }
+                return f64_min(b.rect.h, keep_h)
             }
+            return b.rect.h
         }
+        return b.rect.h
     }
     f64_min(b.rect.h, max_cap)
 }

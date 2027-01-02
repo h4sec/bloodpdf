@@ -1834,9 +1834,15 @@ priv fn text_emit_line(
             e -= 1
         }
     }
-    let w = text_measure_slice(
-        reg, font_id, cps, s, e, font_size, style.letter_spacing, style.word_spacing, style.ligatures, style.numeric, append_hyphen
-    )
+    let line_text = text_encode_range(cps, s, e, append_hyphen)
+    let w = if reg.text_needs_calt(font_id, line_text, style.ligatures.calt_enabled(style.letter_spacing)) {
+        reg.measure_text(font_id, line_text, font_size, style.letter_spacing, style.ligatures, style.numeric)
+            + text_count_spaces(cps, s, e).to_f64() * style.word_spacing
+    } else {
+        text_measure_slice(
+            reg, font_id, cps, s, e, font_size, style.letter_spacing, style.word_spacing, style.ligatures, style.numeric, append_hyphen
+        )
+    }
     let ws_extra = style.word_spacing
     if style.text_align == TextAlign.Justify && !is_last && !hard_break && avail_width > 0.0 {
         let spaces = text_count_spaces(cps, s, e)
@@ -1850,7 +1856,7 @@ priv fn text_emit_line(
         }
     }
     lines.push(WrappedLine {
-        text: text_encode_range(cps, s, e, append_hyphen)
+        text: line_text
         width: w
         word_spacing: ws_extra
         is_last

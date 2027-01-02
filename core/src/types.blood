@@ -945,11 +945,47 @@ pub enum FontVariant {
 pub enum FontLigatures {
     Normal
     None
+    NoCommon
+    NoContextual
     Unsupported
 }
 
 pub fn FontLigatures.enabled(ligatures: FontLigatures, letter_spacing: f64) -> bool {
-    ligatures != FontLigatures.None && letter_spacing == 0.0
+    ligatures != FontLigatures.None && ligatures != FontLigatures.NoCommon && letter_spacing == 0.0
+}
+
+pub fn FontLigatures.calt_enabled(ligatures: FontLigatures, letter_spacing: f64) -> bool {
+    ligatures != FontLigatures.None && ligatures != FontLigatures.NoContextual && letter_spacing == 0.0
+}
+
+pub fn FontLigatures.with_liga(ligatures: FontLigatures, enable: bool) -> FontLigatures {
+    if enable {
+        match ligatures {
+            FontLigatures.None => FontLigatures.NoContextual
+            FontLigatures.NoCommon => FontLigatures.Normal
+            _ => ligatures
+        }
+    } else {
+        match ligatures {
+            FontLigatures.NoContextual | FontLigatures.None => FontLigatures.None
+            _ => FontLigatures.NoCommon
+        }
+    }
+}
+
+pub fn FontLigatures.with_calt(ligatures: FontLigatures, enable: bool) -> FontLigatures {
+    if enable {
+        match ligatures {
+            FontLigatures.None => FontLigatures.NoCommon
+            FontLigatures.NoContextual => FontLigatures.Normal
+            _ => ligatures
+        }
+    } else {
+        match ligatures {
+            FontLigatures.NoCommon | FontLigatures.None => FontLigatures.None
+            _ => FontLigatures.NoContextual
+        }
+    }
 }
 
 @derive(Copy, Eq, Show)
