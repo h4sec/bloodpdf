@@ -439,6 +439,28 @@ test "layout display none omitted vs visibility hidden reserves space and skips 
 // 2. Inline & Inline-Block Formatting Tests
 // ============================================================================
 
+test "a missing narrow no-break space takes half a space without separating the word" {
+    let dom = parse_html("<div id='n'>1&#x202F;234</div>")
+    let sheet = parse_stylesheet("body { margin:0 } div { font:10pt Courier }")
+    let styled = compute_styles(dom, sheet, 200.0, 300.0)
+    let state = new_layout_state(move dom, move styled, ImageCache.new(), 200.0, 300.0)
+    let fonts = FontRegistry.new()
+    let node = css_find_id(state.dom, "n")
+    let widths = measure_node_intrinsic(state, fonts, node, 0u32)
+    // Four 6pt digits plus half of Courier's 6pt space.
+    assert lt_approx(widths.min_w, 27.0, 0.01)
+    assert lt_approx(widths.max_w, 27.0, 0.01)
+
+    let lo = lt_run_layout("""
+    <style>body { margin:0 } div { width:20pt; font:10pt Courier; letter-spacing:1pt }</style>
+    <div id="n">1&#x202F;234</div>
+    """, 200.0, 300.0)
+    let line = lt_must_id(lo, "n")
+    assert line.children.len() == 1
+    // One digit, the half-space and two letter-spacing advances.
+    assert lt_approx(lt_ps_run_x(line, lo, "234"), 11.0, 0.01)
+}
+
 test "layout inline mixed text span inline-block before after and line wrapping" {
     let html = """
     <html><head><style>
